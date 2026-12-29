@@ -15,7 +15,7 @@ require (
 	gorm.io/driver/sqlite v1.5.5
 )
 
-require golang.org/x/net v0.39.0 // indirect
+require golang.org/x/net v0.39.0
 
 require (
 	github.com/google/go-cmp v0.6.0
