@@ -41,4 +41,42 @@ int32_t e2ee_core_aead_open(
 
 int32_t e2ee_core_random_fill(uint8_t* out, size_t out_len);
 
+/*
+ * Ed25519 device identity keys (ADR 0004).
+ *
+ * A key lives inside the library and is addressed by an opaque handle: a
+ * positive integer that is never reused. Private material never crosses this
+ * boundary, with the single exception of e2ee_core_ed25519_export_seed, which
+ * exists for the secure storage adapter alone; the caller must place the bytes
+ * in protected storage and wipe its buffer with e2ee_core_wipe.
+ */
+int32_t e2ee_core_ed25519_keygen(uint64_t* out_handle);
+
+int32_t e2ee_core_ed25519_key_from_seed(
+    const uint8_t* seed, size_t seed_len,
+    uint64_t* out_handle);
+
+int32_t e2ee_core_ed25519_public_key(
+    uint64_t handle,
+    uint8_t* out, size_t out_cap, size_t* out_len);
+
+int32_t e2ee_core_ed25519_sign(
+    uint64_t handle,
+    const uint8_t* message, size_t message_len,
+    uint8_t* out, size_t out_cap, size_t* out_len);
+
+int32_t e2ee_core_ed25519_export_seed(
+    uint64_t handle,
+    uint8_t* out, size_t out_cap, size_t* out_len);
+
+int32_t e2ee_core_ed25519_key_release(uint64_t handle);
+
+int32_t e2ee_core_ed25519_verify(
+    const uint8_t* public_key, size_t public_key_len,
+    const uint8_t* message, size_t message_len,
+    const uint8_t* signature, size_t signature_len);
+
+/* Overwrites a caller-owned buffer with zeros. Never allocates or frees. */
+void e2ee_core_wipe(uint8_t* ptr, size_t len);
+
 #endif /* E2EE_CRYPTO_CORE_CAPI_H */

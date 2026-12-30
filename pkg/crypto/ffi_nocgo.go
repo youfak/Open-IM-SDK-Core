@@ -11,6 +11,11 @@
 // links libe2ee_crypto_core. The caller must provide the library path, for
 // example:
 //
-//	CGO_ENABLED=1 CGO_LDFLAGS="-L<path>/e2ee-crypto-core/target/release" \
+//	CGO_ENABLED=1 CGO_LDFLAGS="<path>/e2ee-crypto-core/target/release/libe2ee_crypto_core.a" \
 //	  go test -tags e2ee_cgo ./pkg/crypto/...
+//
+// On Windows the archive must be named explicitly and the system libraries the
+// Rust standard library needs must follow it:
+//
+//	CGO_LDFLAGS="<archive> -lws2_32 -lbcrypt -luserenv -lntdll"
 package crypto

@@ -14,6 +14,12 @@ package crypto
 // archive explicitly:
 //
 //	CGO_ENABLED=1 //	CGO_LDFLAGS="<path>/e2ee-crypto-core/target/release/libe2ee_crypto_core.a" //	  go test -tags e2ee_cgo ./pkg/crypto/...
+//
+// A Rust staticlib does not carry the #[link] attributes of its dependencies
+// over to the final link, so the system libraries the Rust standard library
+// needs must be named as well. On Windows that is:
+//
+//	CGO_LDFLAGS="<archive> -lws2_32 -lbcrypt -luserenv -lntdll"
 #include <stdlib.h>
 #include "capi.h"
 */

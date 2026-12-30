@@ -22,6 +22,13 @@ const (
 	ffiPanic           int32 = -7
 	ffiABIMismatch     int32 = -8
 	ffiLengthOverflow  int32 = -9
+
+	ffiInvalidHandle       int32 = -10
+	ffiInvalidSeedLen      int32 = -11
+	ffiInvalidPublicKeyLen int32 = -12
+	ffiInvalidSignatureLen int32 = -13
+	ffiSignatureInvalid    int32 = -14
+	ffiRegistryPoisoned    int32 = -15
 )
 
 // ffiABIVersion is the ABI version this build was written against. A library
@@ -55,6 +62,18 @@ func ffiError(op string, code int32) error {
 		return errf("%s: %w", op, ErrNotReady)
 	case ffiABIMismatch:
 		return errf("%s: %w", op, ErrABIMismatch)
+	case ffiInvalidHandle:
+		return errf("%s: %w", op, ErrInvalidHandle)
+	case ffiInvalidSeedLen:
+		return errf("%s: %w", op, ErrInvalidSeedLen)
+	case ffiInvalidPublicKeyLen:
+		return errf("%s: %w", op, ErrInvalidPublicKeyLen)
+	case ffiInvalidSignatureLen:
+		return errf("%s: %w", op, ErrInvalidSignatureLen)
+	case ffiSignatureInvalid:
+		return errf("%s: %w", op, ErrSignatureInvalid)
+	case ffiRegistryPoisoned:
+		return errf("%s: %w", op, ErrKeyRegistryPoisoned)
 	default:
 		return errf("%s: unknown status %d", op, code)
 	}
