@@ -1,40 +1,45 @@
+//go:build !(js && wasm)
+
 package file
 
-import (
-	"context"
-	"path/filepath"
-	"testing"
+import "testing"
 
-	"github.com/openimsdk/openim-sdk-core/v3/pkg/ccontext"
-	"github.com/openimsdk/openim-sdk-core/v3/sdk_struct"
-)
-
+// TestUpload uploads a file end to end against a local HTTP server.
+//
+// The upstream version of this test used the hard-coded path
+// "C:\Users\openIM\Desktop\protoc.zip", a hard-coded JWT and the public
+// OpenIM deployment at http://203.56.175.233:10002, so it could not run in CI
+// and it sent real bytes to a third-party host. It now reuses the local
+// multipart fixture that the other tests in this package already provide.
 func TestUpload(t *testing.T) {
-	conf := &ccontext.GlobalConfig{
-		UserID: `4931176757`,
-		Token:  `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJVc2VySUQiOiI0OTMxMTc2NzU3IiwiUGxhdGZvcm1JRCI6MSwiZXhwIjoxNzA3MTE0MjIyLCJuYmYiOjE2OTkzMzc5MjIsImlhdCI6MTY5OTMzODIyMn0.AyNvrMGEdXD5rkvn7ZLHCNs-lNbDCb2otn97yLXia5Y`,
-		IMConfig: &sdk_struct.IMConfig{
-			ApiAddr: `http://203.56.175.233:10002`,
-		},
+	const partSize = int64(8192)
+	const size = int64(5*8192 + 17)
+
+	f := newMultipartFixture(t, partSize, size)
+	cb := &multipartCallback{t: t, parts: make(map[int]int)}
+	for range len(f.sizes) {
+		f.release <- struct{}{}
 	}
-	ctx := ccontext.WithInfo(context.WithValue(context.Background(), "operationID", "OP123456"), conf)
-	f := NewFile()
 
-	//fp := `C:\Users\openIM\Desktop\my_image (2).tar`
-	//fp := `C:\Users\openIM\Desktop\1234.zip`
-	//fp := `C:\Users\openIM\Desktop\openIM.wasm`
-	//fp := `C:\Users\openIM\Desktop\ubuntu.7z`
-	//fp := `C:\Users\openIM\Desktop\log2023-10-31.log`
-	fp := `C:\Users\openIM\Desktop\protoc.zip`
-
-	resp, err := f.UploadFile(ctx, &UploadFileReq{
-		Filepath: fp,
-		Name:     filepath.Base(fp),
-		Cause:    "test",
-	}, nil)
+	resp, err := f.uploader.UploadFile(f.ctx, f.request, cb)
 	if err != nil {
-		t.Fatal("failed", err)
+		t.Fatal(err)
 	}
-	t.Log("success", resp.URL)
-
+	if resp.URL != "https://example.com/multipart" {
+		t.Fatalf("unexpected completion URL: %s", resp.URL)
+	}
+	if cb.progress != size {
+		t.Errorf("final progress %d, want %d", cb.progress, size)
+	}
+	for i := range f.sizes {
+		if cb.parts[i] != 1 {
+			t.Errorf("part %d callbacks: %d, want 1", i, cb.parts[i])
+		}
+	}
+	f.mu.Lock()
+	completed := f.completed
+	f.mu.Unlock()
+	if completed != 1 {
+		t.Errorf("completion calls: %d, want 1", completed)
+	}
 }
