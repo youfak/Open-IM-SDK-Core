@@ -77,6 +77,7 @@ var expectedDomains = []string{
 	"directory.checkpoint",
 	"device.key-package",
 	"device.key-package-fetch",
+	"device.capability-report",
 }
 
 // loadGoldenVectors reads the cross-language signing vectors.
