@@ -13,8 +13,10 @@ import (
 
 // SignerFactory creates the signing keys this package uses.
 //
-// The default factory is backed by the crypto core of this build. A test may
-// inject another implementation; production must never inject a weaker one.
+// The only implementation is backed by the crypto core of this build. There is
+// deliberately no way to inject another one: a second implementation would be
+// a second place where key material lives, and a second set of rules about
+// zeroization and storage.
 type SignerFactory interface {
 	Generate() (crypto.Signer, error)
 	FromSeed(seed []byte) (crypto.Signer, error)
@@ -38,15 +40,6 @@ func CoreSignerFactory() SignerFactory { return coreFactory{} }
 
 // Option configures a Manager.
 type Option func(*Manager)
-
-// WithSignerFactory replaces the signing backend. It exists for tests.
-func WithSignerFactory(f SignerFactory) Option {
-	return func(m *Manager) {
-		if f != nil {
-			m.factory = f
-		}
-	}
-}
 
 // WithClock replaces the clock. It exists for tests.
 func WithClock(now func() time.Time) Option {

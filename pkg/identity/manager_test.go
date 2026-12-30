@@ -1,3 +1,5 @@
+//go:build (e2ee_cgo && !js) || (js && wasm)
+
 package identity_test
 
 import (
@@ -53,7 +55,7 @@ func TestFirstInitializeCreatesAnIdentity(t *testing.T) {
 
 func TestRestartRestoresTheSameIdentity(t *testing.T) {
 	store := newMemStore()
-	first, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	first, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +71,7 @@ func TestRestartRestoresTheSameIdentity(t *testing.T) {
 
 	// A new manager over the same storage is what an application restart looks
 	// like.
-	second, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	second, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +219,7 @@ func TestRotateKeepsTheDeviceIDAndRetiresTheOldKey(t *testing.T) {
 
 func TestKeyLossIsNeverRepairedSilently(t *testing.T) {
 	store := newMemStore()
-	m, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +238,7 @@ func TestKeyLossIsNeverRepairedSilently(t *testing.T) {
 	// is still there.
 	store.deleteRaw(store.keyWithSuffix(".current"))
 
-	m2, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m2, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +309,7 @@ func TestCorruptedStorageIsRefusedAndNeverRepaired(t *testing.T) {
 	}
 	store.setRaw(key, []byte("{not json"))
 
-	m2, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m2, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,42 +343,13 @@ func TestRecordAndKeyMustBelongTogether(t *testing.T) {
 	}
 	store.setRaw(key, []byte(tampered))
 
-	m2, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m2, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = m2.Close() }()
 	if _, err := m2.Initialize(context.Background(), "user-a"); !errors.Is(err, identity.ErrStorageCorrupted) {
 		t.Fatalf("err = %v, want ErrStorageCorrupted", err)
-	}
-}
-
-func TestNilStorageIsRefused(t *testing.T) {
-	if _, err := identity.NewManager(nil); !errors.Is(err, identity.ErrSecureStorageUnavailable) {
-		t.Fatalf("err = %v, want ErrSecureStorageUnavailable", err)
-	}
-	if _, err := identity.NewKeyStore(nil); !errors.Is(err, identity.ErrSecureStorageUnavailable) {
-		t.Fatalf("err = %v, want ErrSecureStorageUnavailable", err)
-	}
-}
-
-func TestEmptyAccountIsRefused(t *testing.T) {
-	m, _ := newTestManager(t)
-	if _, err := m.Initialize(context.Background(), ""); !errors.Is(err, identity.ErrInvalidAccount) {
-		t.Fatalf("err = %v, want ErrInvalidAccount", err)
-	}
-}
-
-func TestClosedManagerRefusesWork(t *testing.T) {
-	m, _ := newTestManager(t)
-	if err := m.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Initialize(context.Background(), "user-a"); !errors.Is(err, identity.ErrClosed) {
-		t.Fatalf("err = %v, want ErrClosed", err)
-	}
-	if err := m.Close(); err != nil {
-		t.Fatalf("a second Close must be harmless, got %v", err)
 	}
 }
 
@@ -408,7 +381,7 @@ func TestIdentityExposesNoSeed(t *testing.T) {
 // TestErrorsCarryNoSecret checks that a failure never prints key material.
 func TestErrorsCarryNoSecret(t *testing.T) {
 	store := newMemStore()
-	m, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}

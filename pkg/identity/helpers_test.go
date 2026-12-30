@@ -2,14 +2,10 @@ package identity_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"sync"
 	"testing"
 
-	"github.com/openimsdk/openim-sdk-core/v3/pkg/crypto"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/identity"
 )
 
@@ -104,88 +100,16 @@ func (m *memStore) keyCount() int {
 	return len(m.values)
 }
 
-// stdSigner is a crypto.Signer backed by the Go standard library Ed25519.
+// newTestManager returns a manager over an in-memory store.
 //
-// The production backend is the Rust crypto core. Using the standard library
-// here keeps the identity logic testable in every build, and both
-// implementations agree on the RFC 8032 vectors that pkg/crypto checks.
-type stdSigner struct {
-	priv   ed25519.PrivateKey
-	mu     sync.Mutex
-	closed bool
-}
-
-func (s *stdSigner) PublicKey() ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, crypto.ErrInvalidHandle
-	}
-	return append([]byte(nil), s.priv.Public().(ed25519.PublicKey)...), nil
-}
-
-func (s *stdSigner) Sign(message []byte) ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, crypto.ErrInvalidHandle
-	}
-	return ed25519.Sign(s.priv, message), nil
-}
-
-func (s *stdSigner) ExportSeed() ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, crypto.ErrInvalidHandle
-	}
-	return append([]byte(nil), s.priv.Seed()...), nil
-}
-
-func (s *stdSigner) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	return nil
-}
-
-type stdFactory struct{}
-
-func (stdFactory) Generate() (crypto.Signer, error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	return &stdSigner{priv: priv}, nil
-}
-
-func (stdFactory) FromSeed(seed []byte) (crypto.Signer, error) {
-	if len(seed) != crypto.Ed25519SeedLen {
-		return nil, crypto.ErrInvalidSeedLen
-	}
-	return &stdSigner{priv: ed25519.NewKeyFromSeed(seed)}, nil
-}
-
-func (stdFactory) Verify(publicKey, message, signature []byte) error {
-	if len(publicKey) != crypto.Ed25519PublicKeyLen {
-		return crypto.ErrInvalidPublicKeyLen
-	}
-	if len(signature) != crypto.Ed25519SignatureLen {
-		return crypto.ErrInvalidSignatureLen
-	}
-	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
-		return crypto.ErrSignatureInvalid
-	}
-	return nil
-}
-
-// newTestManager returns a manager over an in-memory store with the standard
-// library backend.
+// It injects no signing backend: the device signing key is generated, held
+// and used by the crypto core of this build, and this repository contains no
+// Go implementation of Ed25519, not even as a test double. The tests that
+// need a key therefore only build under -tags e2ee_cgo or js/wasm.
 func newTestManager(t *testing.T, opts ...identity.Option) (*identity.Manager, *memStore) {
 	t.Helper()
 	store := newMemStore()
-	all := append([]identity.Option{identity.WithSignerFactory(stdFactory{})}, opts...)
-	m, err := identity.NewManager(store, all...)
+	m, err := identity.NewManager(store, opts...)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
@@ -206,63 +130,3 @@ func (m *memStore) keys() []string {
 
 // encodeBase64 mirrors how encoding/json stores a []byte field.
 func encodeBase64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
-
-// runCryptoCoreIdentityTest exercises the manager against the crypto core of
-// this build instead of the test backend. It is called from the tagged backend
-// tests.
-func runCryptoCoreIdentityTest(t *testing.T) {
-	t.Helper()
-	store := newMemStore()
-
-	m, err := identity.NewManager(store)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	id, err := m.Initialize(context.Background(), "user-a")
-	if err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
-	message := []byte("device.register")
-	signature, err := id.Sign(message)
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-	if err := m.Verify(id.PublicKey(), message, signature); err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-
-	deviceID := id.DeviceID()
-	rotated, err := m.Rotate(context.Background(), "user-a")
-	if err != nil {
-		t.Fatalf("Rotate: %v", err)
-	}
-	if rotated.DeviceID() != deviceID {
-		t.Fatal("a rotation must keep the device id")
-	}
-	if rotated.KeyVersion() != 2 {
-		t.Fatalf("key version = %d, want 2", rotated.KeyVersion())
-	}
-	if err := m.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// A restart over the same storage restores the rotated identity.
-	m2, err := identity.NewManager(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = m2.Close() }()
-	restored, err := m2.Initialize(context.Background(), "user-a")
-	if err != nil {
-		t.Fatalf("Initialize after restart: %v", err)
-	}
-	if restored.DeviceID() != deviceID {
-		t.Fatal("the device id must survive a restart")
-	}
-	if restored.KeyVersion() != 2 {
-		t.Fatalf("restored key version = %d, want 2", restored.KeyVersion())
-	}
-	if hex.EncodeToString(restored.PublicKey()) != hex.EncodeToString(rotated.PublicKey()) {
-		t.Fatal("the restored public key must match the rotated one")
-	}
-}

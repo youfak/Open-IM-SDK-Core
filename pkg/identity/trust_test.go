@@ -154,7 +154,7 @@ func TestInvalidTrustRecordsAreRefused(t *testing.T) {
 
 func TestTrustRecordsSurviveARestart(t *testing.T) {
 	store := newMemStore()
-	m, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestTrustRecordsSurviveARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m2, err := identity.NewManager(store, identity.WithSignerFactory(stdFactory{}))
+	m2, err := identity.NewManager(store)
 	if err != nil {
 		t.Fatal(err)
 	}
