@@ -1,0 +1,347 @@
+# E2EE variant of the Apple SDK binding, for evidence only.
+#
+# Scope, from the maintainer decisions of 2026-12-31:
+#   * manual dispatch only: there is no push, pull_request, schedule or
+#     release trigger;
+#   * artifacts stay inside the workflow run: nothing is published to a GitHub
+#     Release and nothing is distributed. The upstream sdk-releaser.yml
+#     release upload is deliberately not reused here;
+#   * no signing and no notarisation: the produced xcframework is unsigned;
+#   * no credential of any kind is requested or consumed.
+#
+# Why this workflow exists: Makefile target "ios" binds without -tags e2ee_cgo,
+# and pkg/crypto is cgo-free by default (pkg/crypto/ffi_nocgo.go), so the
+# upstream artifact cannot contain the native E2EE core.
+#
+# Known gap, recorded rather than hidden: at the time of writing the bound
+# packages ./open_im_sdk/ and ./open_im_sdk_callback/ do not depend on
+# pkg/crypto, so -tags e2ee_cgo changes nothing that ends up in the artifact.
+# The linkage step below measures this and the gate fails the run unless the
+# operator explicitly allows a run that only collects build and size evidence.
+#
+# NOT VERIFIED: every step below was written on a machine without macOS, Xcode
+# or gomobile. Nothing here has ever been executed. Treat the first run as a
+# trial and expect to correct it.
+
+name: E2EE Apple artifacts (evidence only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      crypto_core_repository:
+        description: "Repository that provides the Rust crypto core"
+        required: true
+        default: "youfak/e2ee-crypto-core"
+        type: string
+      crypto_core_ref:
+        description: "Ref of the crypto core to build (a branch, tag or full commit SHA)"
+        required: true
+        default: "main"
+        type: string
+      protoc_version:
+        description: "protoc release used by the libsignal and spqr prost-build build scripts"
+        required: true
+        default: "35.1"
+        type: string
+      gomobile_version:
+        description: "golang.org/x/mobile version used for bind"
+        required: true
+        default: "latest"
+        type: string
+      allow_missing_e2ee_core:
+        description: "Allow a run whose bound packages do not depend on pkg/crypto (evidence only)"
+        required: false
+        default: false
+        type: boolean
+      ios_deployment_target:
+        description: "IPHONEOS_DEPLOYMENT_TARGET for the iOS builds"
+        required: true
+        default: "13.0"
+        type: string
+      macos_deployment_target:
+        description: "MACOSX_DEPLOYMENT_TARGET for the macOS builds"
+        required: true
+        default: "11.0"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  environment-evidence:
+    name: Environment evidence
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect the ADR 0030 section 3 checklist equivalents
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          {
+            echo "# Apple build environment evidence"
+            echo
+            echo "repository: ${{ github.repository }}"
+            echo "ref: ${{ github.ref }}"
+            echo "sha: $(git rev-parse HEAD)"
+            echo "run id: ${{ github.run_id }}"
+            echo "runner: ${{ github.runner }}"
+            echo
+            echo "## 1. macOS version and CPU architecture"
+            sw_vers || true
+            uname -a || true
+            sysctl -n machdep.cpu.brand_string || true
+            echo
+            echo "## 2. Xcode version"
+            xcodebuild -version || true
+            echo "developer dir: $(xcode-select -p 2>/dev/null || echo unknown)"
+            echo
+            echo "## 3. Xcode Command Line Tools"
+            pkgutil --pkg-info=com.apple.pkg.CLTools_Executors 2>/dev/null || echo "CLT package info unavailable"
+            ls -d /Library/Developer/CommandLineTools 2>/dev/null || echo "no /Library/Developer/CommandLineTools"
+            echo
+            echo "## 4. iOS SDK version"
+            xcodebuild -showsdks 2>/dev/null || true
+            echo
+            echo "## 5. Available simulators"
+            xcrun simctl list devices available 2>/dev/null || true
+            echo
+            echo "## 6. Swift version"
+            swift --version 2>&1 || true
+            echo
+            echo "## 7. CocoaPods"
+            pod --version 2>&1 || echo "cocoapods not installed"
+            echo
+            echo "## 8. Go and gomobile"
+            go version 2>&1 || echo "go not installed"
+            gomobile version 2>&1 || echo "gomobile not installed"
+            echo
+            echo "## 9. Rust and Cargo"
+            rustc --version 2>&1 || true
+            cargo --version 2>&1 || true
+            rustup show 2>&1 || true
+            echo
+            echo "## 10. Apple target toolchains"
+            rustup target list --installed 2>&1 || true
+            echo
+            echo "## 11. Disk space"
+            df -h / 2>&1 || true
+            echo
+            echo "## 12. Git environment"
+            git --version || true
+            echo "head: $(git rev-parse HEAD)"
+            echo "subject: $(git log -1 --format=%s)"
+            echo "dirty entries: $(git status --porcelain | wc -l | tr -d ' ')"
+            echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
+            echo
+            echo "## 13. Existing OpenIM related projects"
+            echo "This is an ephemeral GitHub runner, so no pre-existing OpenIM checkout is expected."
+            ls -1 "$HOME" 2>/dev/null | head -50 || true
+          } > evidence/environment.md 2>&1
+          cat evidence/environment.md
+
+      - name: Upload environment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-core-environment-evidence
+          path: evidence/environment.md
+          if-no-files-found: error
+
+  e2ee-xcframework:
+    name: E2EE xcframework
+    runs-on: macos-14
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.ios_deployment_target }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ inputs.macos_deployment_target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the crypto core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.crypto_core_repository }}
+          ref: ${{ inputs.crypto_core_ref }}
+          path: crypto-core
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Install gomobile
+        run: |
+          set -euo pipefail
+          go install "golang.org/x/mobile/cmd/gomobile@${{ inputs.gomobile_version }}"
+          go install "golang.org/x/mobile/cmd/gobind@${{ inputs.gomobile_version }}"
+          gomobile init
+          gomobile version
+
+      - name: Install protoc
+        run: |
+          set -euo pipefail
+          version="${{ inputs.protoc_version }}"
+          case "$(uname -m)" in
+            arm64) arch=aarch_64 ;;
+            x86_64) arch=x86_64 ;;
+            *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          mkdir -p "$RUNNER_TEMP/protoc"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
+          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          "$RUNNER_TEMP/protoc/bin/protoc" --version
+          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+
+      - name: Build the Apple static libraries
+        working-directory: crypto-core
+        run: |
+          set -euo pipefail
+          rustup target add \
+            aarch64-apple-ios \
+            aarch64-apple-ios-sim \
+            x86_64-apple-ios \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin
+          mkdir -p apple/ios-arm64 apple/iossimulator apple/macos
+          cargo build --release --locked --target aarch64-apple-ios
+          cp target/aarch64-apple-ios/release/libe2ee_crypto_core.a \
+             apple/ios-arm64/libe2ee_crypto_core.a
+          cargo build --release --locked --target aarch64-apple-ios-sim
+          cargo build --release --locked --target x86_64-apple-ios
+          lipo -create \
+            target/aarch64-apple-ios-sim/release/libe2ee_crypto_core.a \
+            target/x86_64-apple-ios/release/libe2ee_crypto_core.a \
+            -output apple/iossimulator/libe2ee_crypto_core.a
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create \
+            target/aarch64-apple-darwin/release/libe2ee_crypto_core.a \
+            target/x86_64-apple-darwin/release/libe2ee_crypto_core.a \
+            -output apple/macos/libe2ee_crypto_core.a
+          lipo -info apple/*/libe2ee_crypto_core.a
+
+      - name: Bind one framework per Apple platform
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          go get "golang.org/x/mobile@${{ inputs.gomobile_version }}"
+          mkdir -p build evidence
+          bind() {
+            name="$1"
+            target="$2"
+            archive="$3"
+            echo "=== $name ($target) ==="
+            mkdir -p "build/$name"
+            CGO_LDFLAGS="$archive -framework Security -framework CoreFoundation" \
+              gomobile bind -v -trimpath -ldflags "-s -w" -tags e2ee_cgo \
+                -target="$target" \
+                -o "build/$name/OpenIMCore.framework" \
+                ./open_im_sdk/ ./open_im_sdk_callback/
+            test -d "build/$name/OpenIMCore.framework"
+          }
+          bind ios-arm64 ios/arm64 "$PWD/crypto-core/apple/ios-arm64/libe2ee_crypto_core.a"
+          bind iossimulator iossimulator "$PWD/crypto-core/apple/iossimulator/libe2ee_crypto_core.a"
+          bind macos macos "$PWD/crypto-core/apple/macos/libe2ee_crypto_core.a"
+
+      - name: Merge the frameworks into one xcframework
+        run: |
+          set -euo pipefail
+          xcodebuild -create-xcframework \
+            -framework build/ios-arm64/OpenIMCore.framework \
+            -framework build/iossimulator/OpenIMCore.framework \
+            -framework build/macos/OpenIMCore.framework \
+            -output build/OpenIMCore-e2ee_cgo.xcframework
+
+      - name: Measure whether the E2EE core is part of the bound packages
+        id: linkage
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          go list -tags e2ee_cgo -deps ./open_im_sdk/ ./open_im_sdk_callback/ \
+            > evidence/go-deps-e2ee_cgo.txt 2>&1 || true
+          if grep -q '/pkg/crypto$' evidence/go-deps-e2ee_cgo.txt; then
+            linked=true
+          else
+            linked=false
+          fi
+          echo "linked=$linked"
+          echo "linked=$linked" >> "$GITHUB_OUTPUT"
+
+      - name: Record the evidence
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          {
+            echo "# E2EE xcframework evidence"
+            echo
+            echo "signing: none, the artifact is unsigned and not notarised"
+            echo "distribution: workflow artifact only, no GitHub Release"
+            echo
+            echo "sdk core sha: $(git rev-parse HEAD)"
+            echo "sdk core subject: $(git log -1 --format=%s)"
+            echo "crypto core repository: ${{ inputs.crypto_core_repository }}"
+            echo "crypto core ref input: ${{ inputs.crypto_core_ref }}"
+            echo "crypto core sha: $(git -C crypto-core rev-parse HEAD)"
+            echo "crypto core subject: $(git -C crypto-core log -1 --format=%s)"
+            echo "gomobile module: $(go list -m golang.org/x/mobile 2>/dev/null || echo unknown)"
+            echo "protoc: $(protoc --version 2>&1 || echo unknown)"
+            echo
+            echo "## e2ee linkage"
+            echo
+            echo "pkg/crypto present in the bound dependency graph: ${{ steps.linkage.outputs.linked }}"
+            echo
+            echo "When this is false the produced xcframework does not contain the native"
+            echo "E2EE core, because the bound packages do not import pkg/crypto. The build"
+            echo "tag alone cannot pull a package that is not in the dependency graph."
+            echo
+            echo "## sizes"
+            echo
+            du -sh build/OpenIMCore-e2ee_cgo.xcframework || true
+            echo
+            echo "| slice | bytes | sha256 |"
+            echo "|---|---|---|"
+            for f in build/OpenIMCore-e2ee_cgo.xcframework/*/OpenIMCore.framework/OpenIMCore; do
+              slice="$(basename "$(dirname "$(dirname "$f")")")"
+              echo "| $slice | $(stat -f%z "$f") | $(shasum -a 256 "$f" | awk '{print $1}') |"
+            done
+            echo
+            echo "## rust static libraries"
+            echo
+            for f in crypto-core/apple/*/libe2ee_crypto_core.a; do
+              echo "- $(basename "$(dirname "$f")"): $(stat -f%z "$f") bytes, $(lipo -info "$f" 2>&1)"
+            done
+            echo
+            echo "## xcframework Info.plist"
+            plutil -p build/OpenIMCore-e2ee_cgo.xcframework/Info.plist 2>&1 || true
+          } > evidence/xcframework.md
+          cat evidence/xcframework.md
+
+      - name: Fail when the E2EE core is not part of the bound packages
+        if: steps.linkage.outputs.linked != 'true' && inputs.allow_missing_e2ee_core != true
+        run: |
+          echo "::error::The bound packages do not depend on pkg/crypto, so this xcframework does not contain the native E2EE core. Wire the crypto provider into open_im_sdk first, or re-run with allow_missing_e2ee_core=true to collect build and size evidence only."
+          exit 1
+
+      - name: Package the artifact
+        if: always()
+        run: |
+          set -uo pipefail
+          if [ -d build/OpenIMCore-e2ee_cgo.xcframework ]; then
+            (cd build && zip -q -r ../OpenIMCore-e2ee_cgo.xcframework.zip OpenIMCore-e2ee_cgo.xcframework)
+          fi
+
+      - name: Upload the artifact and the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-core-e2ee-xcframework
+          path: |
+            OpenIMCore-e2ee_cgo.xcframework.zip
+            evidence/
+          if-no-files-found: error
