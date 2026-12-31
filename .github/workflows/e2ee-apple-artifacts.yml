@@ -13,6 +13,11 @@
 # and pkg/crypto is cgo-free by default (pkg/crypto/ffi_nocgo.go), so the
 # upstream artifact cannot contain the native E2EE core.
 #
+# Output form: current golang.org/x/mobile requires a gomobile bind output that
+# ends in .xcframework (cmd/gomobile/bind_iosapp.go rejects anything else), so
+# each platform is bound into its own single-slice xcframework and the inner
+# .framework is then handed to xcodebuild -create-xcframework for the merge.
+#
 # Known gap, recorded rather than hidden: at the time of writing the bound
 # packages ./open_im_sdk/ and ./open_im_sdk_callback/ do not depend on
 # pkg/crypto, so -tags e2ee_cgo changes nothing that ends up in the artifact.
@@ -42,6 +47,11 @@ on:
         description: "protoc release used by the libsignal and spqr prost-build build scripts"
         required: true
         default: "35.1"
+        type: string
+      go_version:
+        description: "Go toolchain used for the bind"
+        required: true
+        default: "1.24"
         type: string
       gomobile_version:
         description: "golang.org/x/mobile version used for bind"
@@ -79,6 +89,7 @@ jobs:
 
       - name: Collect the ADR 0030 section 3 checklist equivalents
         run: |
+          set +e
           set -uo pipefail
           mkdir -p evidence
           {
@@ -88,7 +99,8 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "sha: $(git rev-parse HEAD)"
             echo "run id: ${{ github.run_id }}"
-            echo "runner: ${{ github.runner }}"
+            echo "runner: ${{ runner.name }}"
+            echo "runner os: ${{ runner.os }}"
             echo
             echo "## 1. macOS version and CPU architecture"
             sw_vers || true
@@ -138,8 +150,12 @@ jobs:
             echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
             echo
             echo "## 13. Existing OpenIM related projects"
-            echo "This is an ephemeral GitHub runner, so no pre-existing OpenIM checkout is expected."
-            ls -1 "$HOME" 2>/dev/null | head -50 || true
+            echo "Searching the usual roots for a pre-existing OpenIM checkout:"
+            for root in "$HOME" "$GITHUB_WORKSPACE" /opt /usr/local/src; do
+              [ -d "$root" ] || continue
+              find "$root" -maxdepth 3 -iname '*open*im*' -print 2>/dev/null | head -20
+            done
+            echo "search finished"
           } > evidence/environment.md 2>&1
           cat evidence/environment.md
 
@@ -157,6 +173,7 @@ jobs:
     env:
       IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.ios_deployment_target }}
       MACOSX_DEPLOYMENT_TARGET: ${{ inputs.macos_deployment_target }}
+      GOMOBILE_VERSION: ${{ inputs.gomobile_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -170,26 +187,28 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: ${{ inputs.go_version }}
 
       - name: Install gomobile
         run: |
           set -euo pipefail
-          go install "golang.org/x/mobile/cmd/gomobile@${{ inputs.gomobile_version }}"
-          go install "golang.org/x/mobile/cmd/gobind@${{ inputs.gomobile_version }}"
+          go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
+          go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
           gomobile init
           gomobile version
+          go version
 
       - name: Install protoc
+        env:
+          PROTOC_VERSION: ${{ inputs.protoc_version }}
         run: |
           set -euo pipefail
-          version="${{ inputs.protoc_version }}"
           case "$(uname -m)" in
             arm64) arch=aarch_64 ;;
             x86_64) arch=x86_64 ;;
             *) echo "unsupported architecture: $(uname -m)"; exit 1 ;;
           esac
-          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-${arch}.zip"
+          url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-osx-${arch}.zip"
           mkdir -p "$RUNNER_TEMP/protoc"
           curl -fsSL "$url" -o "$RUNNER_TEMP/protoc.zip"
           unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
@@ -225,12 +244,37 @@ jobs:
             -output apple/macos/libe2ee_crypto_core.a
           lipo -info apple/*/libe2ee_crypto_core.a
 
-      - name: Bind one framework per Apple platform
+      - name: Record the Rust static library sizes
+        # Recorded before the bind so that a bind failure still leaves the
+        # static library evidence behind.
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p evidence
+          {
+            echo "# Rust Apple static library evidence"
+            echo
+            echo "crypto core sha: $(git -C crypto-core rev-parse HEAD)"
+            echo "signing: none, the archives are unsigned"
+            echo
+            echo "| slice | bytes | lipo |"
+            echo "|---|---|---|"
+            for f in crypto-core/apple/*/libe2ee_crypto_core.a; do
+              [ -f "$f" ] || continue
+              slice="$(basename "$(dirname "$f")")"
+              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
+              info="$(lipo -info "$f" 2>&1 || echo unknown)"
+              echo "| $slice | $size | $info |"
+            done
+          } > evidence/rust-staticlibs.md
+          cat evidence/rust-staticlibs.md
+
+      - name: Bind one xcframework per Apple platform
         env:
           CGO_ENABLED: "1"
         run: |
           set -euo pipefail
-          go get "golang.org/x/mobile@${{ inputs.gomobile_version }}"
+          go get "golang.org/x/mobile@${GOMOBILE_VERSION}"
           mkdir -p build evidence
           bind() {
             name="$1"
@@ -241,21 +285,32 @@ jobs:
             CGO_LDFLAGS="$archive -framework Security -framework CoreFoundation" \
               gomobile bind -v -trimpath -ldflags "-s -w" -tags e2ee_cgo \
                 -target="$target" \
-                -o "build/$name/OpenIMCore.framework" \
+                -o "build/$name/OpenIMCore.xcframework" \
                 ./open_im_sdk/ ./open_im_sdk_callback/
-            test -d "build/$name/OpenIMCore.framework"
+            test -d "build/$name/OpenIMCore.xcframework"
+            inner="$(find "build/$name/OpenIMCore.xcframework" -maxdepth 2 -type d -name '*.framework' | head -n 1)"
+            if [ -z "$inner" ]; then
+              echo "::error::gomobile produced no .framework inside build/$name/OpenIMCore.xcframework"
+              find "build/$name/OpenIMCore.xcframework" -maxdepth 3 2>/dev/null | head -50
+              exit 1
+            fi
+            printf '%s\n' "$inner" > "build/$name/inner-framework-path"
+            echo "inner framework: $inner"
           }
           bind ios-arm64 ios/arm64 "$PWD/crypto-core/apple/ios-arm64/libe2ee_crypto_core.a"
           bind iossimulator iossimulator "$PWD/crypto-core/apple/iossimulator/libe2ee_crypto_core.a"
           bind macos macos "$PWD/crypto-core/apple/macos/libe2ee_crypto_core.a"
 
-      - name: Merge the frameworks into one xcframework
+      - name: Merge the per-platform frameworks into one xcframework
         run: |
           set -euo pipefail
-          xcodebuild -create-xcframework \
-            -framework build/ios-arm64/OpenIMCore.framework \
-            -framework build/iossimulator/OpenIMCore.framework \
-            -framework build/macos/OpenIMCore.framework \
+          args=()
+          for name in ios-arm64 iossimulator macos; do
+            inner="$(cat "build/$name/inner-framework-path")"
+            test -d "$inner"
+            args+=(-framework "$inner")
+          done
+          xcodebuild -create-xcframework "${args[@]}" \
             -output build/OpenIMCore-e2ee_cgo.xcframework
 
       - name: Measure whether the E2EE core is part of the bound packages
@@ -274,7 +329,11 @@ jobs:
           echo "linked=$linked" >> "$GITHUB_OUTPUT"
 
       - name: Record the evidence
+        env:
+          CRYPTO_CORE_REPOSITORY: ${{ inputs.crypto_core_repository }}
+          CRYPTO_CORE_REF: ${{ inputs.crypto_core_ref }}
         run: |
+          set +e
           set -uo pipefail
           mkdir -p evidence
           {
@@ -285,10 +344,11 @@ jobs:
             echo
             echo "sdk core sha: $(git rev-parse HEAD)"
             echo "sdk core subject: $(git log -1 --format=%s)"
-            echo "crypto core repository: ${{ inputs.crypto_core_repository }}"
-            echo "crypto core ref input: ${{ inputs.crypto_core_ref }}"
+            echo "crypto core repository: $CRYPTO_CORE_REPOSITORY"
+            echo "crypto core ref input: $CRYPTO_CORE_REF"
             echo "crypto core sha: $(git -C crypto-core rev-parse HEAD)"
             echo "crypto core subject: $(git -C crypto-core log -1 --format=%s)"
+            echo "go: $(go version 2>&1 || echo unknown)"
             echo "gomobile module: $(go list -m golang.org/x/mobile 2>/dev/null || echo unknown)"
             echo "protoc: $(protoc --version 2>&1 || echo unknown)"
             echo
@@ -298,23 +358,24 @@ jobs:
             echo
             echo "When this is false the produced xcframework does not contain the native"
             echo "E2EE core, because the bound packages do not import pkg/crypto. The build"
-            echo "tag alone cannot pull a package that is not in the dependency graph."
+            echo "tag alone cannot pull a package that is not in the dependency graph. This"
+            echo "check reads the dependency graph, not the symbols of the final binary."
             echo
             echo "## sizes"
             echo
-            du -sh build/OpenIMCore-e2ee_cgo.xcframework || true
+            du -sh build/OpenIMCore-e2ee_cgo.xcframework 2>&1 || true
             echo
             echo "| slice | bytes | sha256 |"
             echo "|---|---|---|"
-            for f in build/OpenIMCore-e2ee_cgo.xcframework/*/OpenIMCore.framework/OpenIMCore; do
+            for f in build/OpenIMCore-e2ee_cgo.xcframework/*/*.framework/*; do
+              [ -f "$f" ] || continue
+              case "$f" in
+                */Headers/*|*.plist|*.modulemap) continue ;;
+              esac
               slice="$(basename "$(dirname "$(dirname "$f")")")"
-              echo "| $slice | $(stat -f%z "$f") | $(shasum -a 256 "$f" | awk '{print $1}') |"
-            done
-            echo
-            echo "## rust static libraries"
-            echo
-            for f in crypto-core/apple/*/libe2ee_crypto_core.a; do
-              echo "- $(basename "$(dirname "$f")"): $(stat -f%z "$f") bytes, $(lipo -info "$f" 2>&1)"
+              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
+              digest="$(shasum -a 256 "$f" 2>/dev/null | awk '{print $1}' || echo unknown)"
+              echo "| $slice | $size | $digest |"
             done
             echo
             echo "## xcframework Info.plist"
