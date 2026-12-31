@@ -29,6 +29,15 @@ const (
 	ffiInvalidSignatureLen int32 = -13
 	ffiSignatureInvalid    int32 = -14
 	ffiRegistryPoisoned    int32 = -15
+
+	ffiSignalInvalidAddress    int32 = -18
+	ffiSignalInvalidBundle     int32 = -19
+	ffiSignalInvalidMessage    int32 = -20
+	ffiSignalSessionNotFound   int32 = -21
+	ffiSignalUntrustedIdentity int32 = -22
+	ffiSignalDecryptionFailed  int32 = -23
+	ffiSignalProtocolFailure   int32 = -24
+	ffiSignalInvalidTimestamp  int32 = -25
 )
 
 // ffiABIVersion is the ABI version this build was written against. A library
@@ -74,6 +83,15 @@ func ffiError(op string, code int32) error {
 		return errf("%s: %w", op, ErrSignatureInvalid)
 	case ffiRegistryPoisoned:
 		return errf("%s: %w", op, ErrKeyRegistryPoisoned)
+	case ffiSignalUntrustedIdentity:
+		return errf("%s: %w", op, ErrUntrustedIdentity)
+	case ffiSignalSessionNotFound:
+		return errf("%s: %w", op, ErrSessionNotFound)
+	case ffiSignalDecryptionFailed:
+		return errf("%s: %w", op, ErrAuthenticationFailed)
+	case ffiSignalInvalidAddress, ffiSignalInvalidBundle, ffiSignalInvalidMessage,
+		ffiSignalProtocolFailure, ffiSignalInvalidTimestamp:
+		return errf("%s: %w", op, ErrSignalProtocol)
 	default:
 		return errf("%s: unknown status %d", op, code)
 	}
