@@ -22,31 +22,55 @@ import (
 // Windows DPAPI secure storage.
 //
 // Every value is encrypted by Windows DPAPI (CryptProtectData) in CurrentUser
-// scope, so only the Windows account that stored it can decrypt it. This file
-// implements no cryptography itself: the plaintext is handed to DPAPI and the
-// returned blob is what is written to disk. There is no unprotected fallback:
-// if DPAPI fails, the operation fails with a typed error.
+// scope, so it can be decrypted only in the Windows logon context protected by
+// that user's credentials (the same local account; domain credential roaming
+// can extend that context to another domain-joined machine of the same user).
+// This file implements no cryptography itself: the plaintext is handed to DPAPI
+// and the returned blob is what is written to disk. There is no unprotected
+// fallback: if DPAPI fails, the operation fails with a typed error.
 //
 // On-disk layout of one entry:
 //
 //	[0:8]    magic "OIMDPAPI"
-//	[8]      frame version (1)
-//	[9:41]   32 byte per-write optional entropy from the OS CSPRNG
+//	[8]      frame version (2)
+//	[9:41]   32 byte per-write random salt from the OS CSPRNG
 //	[41:]    the DPAPI blob returned by CryptProtectData
 //
-// The entropy is not a secret; it is additional binding data handed to DPAPI
-// as pOptionalEntropy, so a blob only decrypts together with the exact entropy
-// recorded in its frame. Confidentiality comes from DPAPI and the user logon
-// credentials. Files are named by the SHA-256 of the storage key so the key
-// itself never appears on disk.
+// The salt is not a secret. The DPAPI optional entropy (pOptionalEntropy) is
+// the salt recorded in the frame concatenated with SHA-256(storage key), the
+// same fingerprint used to derive the file name: a blob only decrypts with the
+// exact salt from its frame and the fingerprint of the key whose file name
+// holds it. Copying the frame of key A to the file name of key B therefore
+// makes Get(B) fail closed instead of returning A's value. Confidentiality
+// comes from DPAPI and the user logon credentials. Files are named by the
+// SHA-256 of the storage key so the key itself never appears on disk.
+//
+// Frame version history:
+//   - 1: only the salt was passed as DPAPI entropy; not bound to the key.
+//   - 2: salt plus SHA-256(storage key) is passed as DPAPI entropy.
+//
+// Version 1 frames and any unknown version are rejected with
+// ErrStorageCorrupted. The adapter is not wired into SDK initialization yet
+// (KI-57), so no version 1 frame exists in production and no legacy read path
+// is provided.
 
 const (
 	dpapiStoreName = "windows-dpapi"
 
-	dpapiMagicStr       = "OIMDPAPI"
-	dpapiFrameVersion   = 1
-	dpapiEntropyLen     = 32
-	dpapiFrameHeaderLen = len(dpapiMagicStr) + 1 + dpapiEntropyLen
+	dpapiMagicStr     = "OIMDPAPI"
+	dpapiFrameVersion = 2
+	// dpapiEntropyLen is the length of the random per-write salt stored in
+	// the frame.
+	dpapiEntropyLen = 32
+	// dpapiKeyFingerprintLen is the length of SHA-256(storage key), which is
+	// mixed into the DPAPI optional entropy so a frame is bound to the key it
+	// was written for.
+	dpapiKeyFingerprintLen = sha256.Size
+	// dpapiOptionalEntropyLen is the length of the pOptionalEntropy handed to
+	// DPAPI: the random salt plus the key fingerprint. The primitive refuses
+	// any other length so an unbound call path cannot be added by mistake.
+	dpapiOptionalEntropyLen = dpapiEntropyLen + dpapiKeyFingerprintLen
+	dpapiFrameHeaderLen     = len(dpapiMagicStr) + 1 + dpapiEntropyLen
 )
 
 const (
@@ -78,9 +102,11 @@ type dpapiStore struct {
 // Windows DPAPI inside dir.
 //
 // The directory is created if missing. Every entry is encrypted in the
-// current user's DPAPI scope, so another Windows account on the same machine
-// cannot decrypt it. When DPAPI or the storage directory is unusable,
-// NewDPAPIStore returns an error and never an unprotected store.
+// current user's DPAPI scope, so another Windows account cannot decrypt it;
+// domain credential roaming may make the protecting user's DPAPI keys
+// available on another domain-joined machine of the same user. When DPAPI or
+// the storage directory is unusable, NewDPAPIStore returns an error and never
+// an unprotected store.
 func NewDPAPIStore(dir string) (SecureStorage, error) {
 	store, err := newDPAPIStore(dir, dpapiProtect, dpapiUnprotect)
 	if err != nil {
@@ -141,23 +167,43 @@ func validateDPAPIValue(value []byte) error {
 	return nil
 }
 
+// dpapiKeyFingerprint returns SHA-256(key). It is used both to derive the
+// file name and to bind a DPAPI blob to its storage key; the key itself is
+// never stored or logged.
+func dpapiKeyFingerprint(key string) [dpapiKeyFingerprintLen]byte {
+	return sha256.Sum256([]byte(key))
+}
+
 // path maps a storage key to a file name. The key is hashed, so it never
 // appears on disk and cannot escape the directory.
 func (s *dpapiStore) path(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(s.dir, hex.EncodeToString(sum[:])+".dpapi")
+	fp := dpapiKeyFingerprint(key)
+	return filepath.Join(s.dir, hex.EncodeToString(fp[:])+".dpapi")
 }
 
-func encodeDPAPIFrame(entropy, blob []byte) []byte {
+// bindDPAPIEntropy combines the random per-write salt stored in the frame with
+// the storage key fingerprint. The result is passed verbatim to DPAPI as
+// pOptionalEntropy; no cryptographic construction is implemented here, DPAPI
+// itself refuses to decrypt unless the exact same bytes are supplied. A frame
+// copied from key A to key B therefore fails to decrypt under key B.
+func bindDPAPIEntropy(salt []byte, key string) []byte {
+	fp := dpapiKeyFingerprint(key)
+	entropy := make([]byte, 0, dpapiOptionalEntropyLen)
+	entropy = append(entropy, salt...)
+	entropy = append(entropy, fp[:]...)
+	return entropy
+}
+
+func encodeDPAPIFrame(salt, blob []byte) []byte {
 	frame := make([]byte, 0, dpapiFrameHeaderLen+len(blob))
 	frame = append(frame, dpapiMagicBytes...)
 	frame = append(frame, dpapiFrameVersion)
-	frame = append(frame, entropy...)
+	frame = append(frame, salt...)
 	frame = append(frame, blob...)
 	return frame
 }
 
-func decodeDPAPIFrame(raw []byte) (entropy, blob []byte, err error) {
+func decodeDPAPIFrame(raw []byte) (salt, blob []byte, err error) {
 	if len(raw) <= dpapiFrameHeaderLen {
 		return nil, nil, fmt.Errorf("identity: dpapi: frame is truncated (%d bytes): %w", len(raw), ErrStorageCorrupted)
 	}
@@ -167,12 +213,12 @@ func decodeDPAPIFrame(raw []byte) (entropy, blob []byte, err error) {
 	if raw[len(dpapiMagicBytes)] != dpapiFrameVersion {
 		return nil, nil, fmt.Errorf("identity: dpapi: frame version %d: %w", raw[len(dpapiMagicBytes)], ErrStorageCorrupted)
 	}
-	entropy = raw[len(dpapiMagicBytes)+1 : dpapiFrameHeaderLen]
+	salt = raw[len(dpapiMagicBytes)+1 : dpapiFrameHeaderLen]
 	blob = raw[dpapiFrameHeaderLen:]
 	if len(blob) == 0 {
 		return nil, nil, fmt.Errorf("identity: dpapi: frame has no ciphertext: %w", ErrStorageCorrupted)
 	}
-	return entropy, blob, nil
+	return salt, blob, nil
 }
 
 // Get returns the decrypted value of key, or ErrNotFound.
@@ -193,11 +239,11 @@ func (s *dpapiStore) Get(ctx context.Context, key string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("identity: dpapi: read: %w: %v", ErrStorageFailure, err)
 	}
-	entropy, blob, err := decodeDPAPIFrame(raw)
+	salt, blob, err := decodeDPAPIFrame(raw)
 	if err != nil {
 		return nil, err
 	}
-	plain, err := s.unprotect(blob, entropy)
+	plain, err := s.unprotect(blob, bindDPAPIEntropy(salt, key))
 	if err != nil {
 		if errors.Is(err, ErrSecureStorageUnavailable) {
 			return nil, fmt.Errorf("identity: dpapi: decrypt: %w: %w", ErrStorageFailure, err)
@@ -224,18 +270,18 @@ func (s *dpapiStore) Put(ctx context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entropy := make([]byte, dpapiEntropyLen)
-	if _, err := rand.Read(entropy); err != nil {
+	salt := make([]byte, dpapiEntropyLen)
+	if _, err := rand.Read(salt); err != nil {
 		return fmt.Errorf("identity: dpapi: entropy: %w: %w", ErrRandomnessUnavailable, err)
 	}
-	blob, err := s.protect(value, entropy)
+	blob, err := s.protect(value, bindDPAPIEntropy(salt, key))
 	if err != nil {
 		return fmt.Errorf("identity: dpapi: protect: %w: %w", ErrStorageFailure, err)
 	}
 	if len(blob) == 0 {
 		return fmt.Errorf("identity: dpapi: protect returned an empty blob: %w", ErrStorageFailure)
 	}
-	return s.writeAtomic(key, encodeDPAPIFrame(entropy, blob))
+	return s.writeAtomic(key, encodeDPAPIFrame(salt, blob))
 }
 
 func (s *dpapiStore) writeAtomic(key string, frame []byte) error {
@@ -329,8 +375,8 @@ func dpapiProtect(plaintext, entropy []byte) ([]byte, error) {
 }
 
 // dpapiUnprotect decrypts a DPAPI blob in CurrentUser scope. Any failure,
-// including a tampered blob or a mismatching entropy, is an error; no partial
-// or fallback plaintext is returned.
+// including a tampered blob, a wrong storage key binding or a mismatching
+// entropy, is an error; no partial or fallback plaintext is returned.
 func dpapiUnprotect(blob, entropy []byte) ([]byte, error) {
 	if err := validateDPAPIUnprotectInput(blob, entropy); err != nil {
 		return nil, err
@@ -358,7 +404,7 @@ func validateDPAPIProtectInput(plaintext, entropy []byte) error {
 	if len(plaintext) == 0 || len(plaintext) > maxDPAPIValueSize {
 		return fmt.Errorf("identity: dpapi: plaintext length %d: %w", len(plaintext), ErrInvalidStorageValue)
 	}
-	if len(entropy) != dpapiEntropyLen {
+	if len(entropy) != dpapiOptionalEntropyLen {
 		return fmt.Errorf("identity: dpapi: entropy length %d: %w", len(entropy), ErrInvalidStorageValue)
 	}
 	return nil
@@ -368,7 +414,7 @@ func validateDPAPIUnprotectInput(blob, entropy []byte) error {
 	if len(blob) == 0 || uint64(len(blob)) > uint64(^uint32(0)) {
 		return fmt.Errorf("identity: dpapi: ciphertext length %d: %w", len(blob), ErrStorageCorrupted)
 	}
-	if len(entropy) != dpapiEntropyLen {
+	if len(entropy) != dpapiOptionalEntropyLen {
 		return fmt.Errorf("identity: dpapi: entropy length %d: %w", len(entropy), ErrStorageCorrupted)
 	}
 	return nil

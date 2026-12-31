@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -137,6 +139,14 @@ func TestDPAPIStoreNeverWritesPlaintext(t *testing.T) {
 	if strings.Contains(name, "current") || strings.Contains(name, "user") {
 		t.Fatalf("stored file name %q leaks key material", name)
 	}
+	sum := sha256.Sum256([]byte(dpapiTestKey))
+	wantName := hex.EncodeToString(sum[:]) + ".dpapi"
+	if name != wantName {
+		t.Fatalf("stored file name = %q, want %q (SHA-256 of the storage key)", name, wantName)
+	}
+	if strings.Contains(name, dpapiTestKey) {
+		t.Fatalf("stored file name %q contains the storage key", name)
+	}
 	if !bytes.HasPrefix(raw, dpapiMagicBytes) {
 		t.Fatal("stored file does not start with the DPAPI frame magic")
 	}
@@ -177,10 +187,11 @@ func TestDPAPIStoreNeverWritesPlaintext(t *testing.T) {
 
 func TestDPAPIStoreRefusesTamperedCiphertext(t *testing.T) {
 	ctx := context.Background()
-	cases := []struct {
+	type frameCase struct {
 		name   string
 		mutate func([]byte) []byte
-	}{
+	}
+	cases := []frameCase{
 		{
 			name: "flip last ciphertext byte",
 			mutate: func(raw []byte) []byte {
@@ -219,7 +230,7 @@ func TestDPAPIStoreRefusesTamperedCiphertext(t *testing.T) {
 			name: "unknown version",
 			mutate: func(raw []byte) []byte {
 				out := append([]byte(nil), raw...)
-				out[len(dpapiMagicBytes)] = 2
+				out[len(dpapiMagicBytes)] = dpapiFrameVersion + 1
 				return out
 			},
 		},
@@ -227,6 +238,16 @@ func TestDPAPIStoreRefusesTamperedCiphertext(t *testing.T) {
 			name:   "empty file",
 			mutate: func([]byte) []byte { return nil },
 		},
+	}
+	if dpapiFrameVersion > 1 {
+		cases = append(cases, frameCase{
+			name: fmt.Sprintf("old frame version %d", dpapiFrameVersion-1),
+			mutate: func(raw []byte) []byte {
+				out := append([]byte(nil), raw...)
+				out[len(dpapiMagicBytes)] = dpapiFrameVersion - 1
+				return out
+			},
+		})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -285,8 +306,9 @@ func TestDPAPIEntropyMismatchIsRefused(t *testing.T) {
 	}
 
 	// Direct check of the primitive: the same blob must not decrypt with a
-	// different entropy.
-	entropy := make([]byte, dpapiEntropyLen)
+	// different entropy. The primitive only accepts the bound entropy length
+	// (salt + storage key fingerprint).
+	entropy := make([]byte, dpapiOptionalEntropyLen)
 	if _, err := rand.Read(entropy); err != nil {
 		t.Fatalf("rand.Read: %v", err)
 	}
@@ -305,6 +327,53 @@ func TestDPAPIEntropyMismatchIsRefused(t *testing.T) {
 	other[0] ^= 0x01
 	if got, err := dpapiUnprotect(blob, other); err == nil {
 		t.Fatalf("dpapiUnprotect with a different entropy succeeded: %q", got)
+	}
+}
+
+// TestDPAPIStoreBindsCiphertextToStorageKey verifies that a stored frame is
+// bound to its storage key. An attacker able to write into the storage
+// directory may copy the frame of key A to the file name of key B; Get(B)
+// must then fail closed instead of returning A's value.
+func TestDPAPIStoreBindsCiphertextToStorageKey(t *testing.T) {
+	ctx := context.Background()
+	store, dir := mustDPAPIStore(t)
+	keyA := dpapiTestKey
+	keyB := dpapiTestKey + ".copied-target"
+	secretA := []byte("secret bound to storage key A")
+
+	if err := store.Put(ctx, keyA, secretA); err != nil {
+		t.Fatalf("Put(A): %v", err)
+	}
+	raw, err := os.ReadFile(store.path(keyA))
+	if err != nil {
+		t.Fatalf("ReadFile(A): %v", err)
+	}
+	// Copy A's frame byte for byte to B's file name.
+	if err := os.WriteFile(store.path(keyB), raw, 0o600); err != nil {
+		t.Fatalf("WriteFile(B): %v", err)
+	}
+	if files := dpapiStoreFiles(t, dir); len(files) != 2 {
+		t.Fatalf("files = %v, want two entries", files)
+	}
+
+	got, err := store.Get(ctx, keyB)
+	if err == nil {
+		t.Fatalf("Get(B) decrypted a frame copied from A: %q", got)
+	}
+	if got != nil {
+		t.Fatalf("Get(B) returned %d bytes together with an error, want nil", len(got))
+	}
+	if !errors.Is(err, ErrStorageCorrupted) {
+		t.Fatalf("Get(B) err = %v, want ErrStorageCorrupted", err)
+	}
+
+	// The original entry must still decrypt.
+	gotA, err := store.Get(ctx, keyA)
+	if err != nil {
+		t.Fatalf("Get(A) after copy: %v", err)
+	}
+	if !bytes.Equal(gotA, secretA) {
+		t.Fatalf("Get(A) = %q, want %q", gotA, secretA)
 	}
 }
 
@@ -450,6 +519,13 @@ func TestDPAPIStoreIsConcurrencySafe(t *testing.T) {
 	const workers = 8
 	const iterations = 10
 
+	allowedShared := make(map[string]bool)
+	for w := 0; w < workers; w++ {
+		for i := 1; i < iterations; i += 2 {
+			allowedShared[fmt.Sprintf("value-%d-%d", w, i)] = true
+		}
+	}
+
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers*iterations)
 	for w := 0; w < workers; w++ {
@@ -473,6 +549,19 @@ func TestDPAPIStoreIsConcurrencySafe(t *testing.T) {
 				}
 				if len(got) == 0 {
 					errCh <- errors.New("empty value")
+					return
+				}
+				if i%2 == 0 {
+					// Every worker owns its own key, so the value must match
+					// the one this goroutine just wrote.
+					if !bytes.Equal(got, value) {
+						errCh <- fmt.Errorf("key %s value = %q, want %q", key, got, value)
+						return
+					}
+				} else if !allowedShared[string(got)] {
+					// The shared key is written by every worker; the value
+					// must be one that some worker actually wrote.
+					errCh <- fmt.Errorf("shared key value %q was never written", got)
 					return
 				}
 				if _, err := store.Exists(ctx, key); err != nil {
