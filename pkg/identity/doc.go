@@ -17,9 +17,10 @@
 //     it is handed.
 //   - It does not talk to the server. Registration, authorization and
 //     revocation are server side (T2.3) and are driven by the protocol layer.
-//   - It does not implement any platform secure storage. No platform adapter
-//     exists yet, so NewManager refuses a nil storage and never falls back to
-//     an unprotected one.
+//   - It implements only the Windows DPAPI adapter (NewDPAPIStore). No other
+//     platform adapter exists yet, and on non-Windows builds NewDPAPIStore
+//     refuses with ErrSecureStorageUnavailable. NewManager still refuses a
+//     nil storage and never falls back to an unprotected one.
 //
 // # Trust boundary
 //

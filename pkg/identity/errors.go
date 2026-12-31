@@ -16,6 +16,15 @@ var (
 	ErrStorageCorrupted = errors.New("identity: stored record is corrupted")
 	// ErrStorageFailure means the storage itself failed.
 	ErrStorageFailure = errors.New("identity: secure storage operation failed")
+	// ErrInvalidStorageKey means a secure storage key is empty or longer than
+	// the adapter accepts.
+	ErrInvalidStorageKey = errors.New("identity: storage key is invalid")
+	// ErrInvalidStorageValue means a secure storage value is empty or larger
+	// than the adapter accepts.
+	ErrInvalidStorageValue = errors.New("identity: storage value is invalid")
+	// ErrInvalidStorageDir means the storage directory is empty or is not a
+	// directory.
+	ErrInvalidStorageDir = errors.New("identity: storage directory is invalid")
 	// ErrInvalidAccount means the account id is empty.
 	ErrInvalidAccount = errors.New("identity: account id must not be empty")
 	// ErrInvalidDeviceID means a device id is not a canonical UUIDv4.
