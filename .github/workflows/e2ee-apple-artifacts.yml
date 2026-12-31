@@ -18,11 +18,36 @@
 # each platform is bound into its own single-slice xcframework and the inner
 # .framework is then handed to xcodebuild -create-xcframework for the merge.
 #
+# CGO_LDFLAGS and the PATH "go" wrapper (source check, not an execution):
+# golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca (commit
+# 8278c22f72ca5265d495839eebb0f0512978cd6e) writes its own CGO_LDFLAGS in
+# cmd/gomobile/env.go:291 ("CGO_LDFLAGS="+cflags+" -arch "+archClang(arch)),
+# and environ(kv) in the same file documents and implements that "If a key is
+# in both os.Environ and kv, kv takes precedence" (init.go:350 sets
+# cmd.Env = environ(cmd.Env); build.go:375 sets cmd.Env = env). An outer
+# CGO_LDFLAGS is therefore overwritten and never reaches the Go link step.
+# cmd/gomobile/build.go goCmdAt runs exec.Command("go", subcmd), resolving "go"
+# from PATH, with cmd.Dir set to a temporary directory. So the bind step puts
+# a "go" wrapper first on PATH; the wrapper appends the platform's absolute
+# Rust static library path plus "-framework Security -framework CoreFoundation"
+# to the CGO_LDFLAGS gomobile already set, then execs the real go by absolute
+# path resolved before PATH was changed. The wrapper has NEVER been executed on
+# macOS and this workflow has NEVER been run: treat the wrapper as unverified
+# until a first run produces evidence.
+#
+# Version reproducibility gap, recorded rather than hidden: gomobile_version
+# is pinned by default to the same checked revision, but cmd/gomobile/init.go:87
+# runs "go install golang.org/x/mobile/cmd/gobind@latest" during
+# "gomobile init", which replaces the pinned gobind with whatever latest
+# resolves to. gobind cannot be pinned from this workflow; the evidence file
+# records this as unresolved.
+#
 # Known gap, recorded rather than hidden: at the time of writing the bound
 # packages ./open_im_sdk/ and ./open_im_sdk_callback/ do not depend on
 # pkg/crypto, so -tags e2ee_cgo changes nothing that ends up in the artifact.
-# The linkage step below measures this and the gate fails the run unless the
-# operator explicitly allows a run that only collects build and size evidence.
+# The linkage step below measures this (with and without the tag) and the gate
+# fails the run unless the operator explicitly allows a run that only collects
+# build and size evidence.
 #
 # NOT VERIFIED: every step below was written on a machine without macOS, Xcode
 # or gomobile. Nothing here has ever been executed. Treat the first run as a
@@ -54,9 +79,9 @@ on:
         default: "1.24"
         type: string
       gomobile_version:
-        description: "golang.org/x/mobile version used for bind"
+        description: "golang.org/x/mobile version used for bind (gobind is still installed @latest by gomobile init)"
         required: true
-        default: "latest"
+        default: "v0.0.0-20261210021432-8278c22f72ca"
         type: string
       allow_missing_e2ee_core:
         description: "Allow a run whose bound packages do not depend on pkg/crypto (evidence only)"
@@ -88,6 +113,20 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Collect the ADR 0030 section 3 checklist equivalents
+        # The runner starts these blocks with "bash -e". "set +e" first is what
+        # actually makes the evidence collection tolerant of a failing probe;
+        # "set -uo pipefail" alone would leave "-e" in force.
+        # Context values come in through env: so this run block holds no
+        # expression interpolation. Every command substitution is captured
+        # into a variable and its status checked: under "set +e" a failed
+        # substitution inside an echo would otherwise leave an empty field or a
+        # misleading zero while the step still reported success.
+        env:
+          EVIDENCE_REPOSITORY: ${{ github.repository }}
+          EVIDENCE_REF: ${{ github.ref }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUNNER_NAME: ${{ runner.name }}
+          EVIDENCE_RUNNER_OS: ${{ runner.os }}
         run: |
           set +e
           set -uo pipefail
@@ -95,12 +134,13 @@ jobs:
           {
             echo "# Apple build environment evidence"
             echo
-            echo "repository: ${{ github.repository }}"
-            echo "ref: ${{ github.ref }}"
-            echo "sha: $(git rev-parse HEAD)"
-            echo "run id: ${{ github.run_id }}"
-            echo "runner: ${{ runner.name }}"
-            echo "runner os: ${{ runner.os }}"
+            echo "repository: $EVIDENCE_REPOSITORY"
+            echo "ref: $EVIDENCE_REF"
+            sha="$(git rev-parse HEAD 2>/dev/null)" || sha="<unavailable: git rev-parse HEAD failed>"
+            echo "sha: $sha"
+            echo "run id: $EVIDENCE_RUN_ID"
+            echo "runner: $EVIDENCE_RUNNER_NAME"
+            echo "runner os: $EVIDENCE_RUNNER_OS"
             echo
             echo "## 1. macOS version and CPU architecture"
             sw_vers || true
@@ -109,7 +149,8 @@ jobs:
             echo
             echo "## 2. Xcode version"
             xcodebuild -version || true
-            echo "developer dir: $(xcode-select -p 2>/dev/null || echo unknown)"
+            developer_dir="$(xcode-select -p 2>/dev/null)" || developer_dir="<unavailable: xcode-select -p failed>"
+            echo "developer dir: $developer_dir"
             echo
             echo "## 3. Xcode Command Line Tools"
             pkgutil --pkg-info=com.apple.pkg.CLTools_Executors 2>/dev/null || echo "CLT package info unavailable"
@@ -144,10 +185,22 @@ jobs:
             echo
             echo "## 12. Git environment"
             git --version || true
-            echo "head: $(git rev-parse HEAD)"
-            echo "subject: $(git log -1 --format=%s)"
-            echo "dirty entries: $(git status --porcelain | wc -l | tr -d ' ')"
-            echo "origin: $(git remote get-url origin 2>/dev/null | sed -E 's#//[^@/]*@#//***@#')"
+            head_sha="$(git rev-parse HEAD 2>/dev/null)" || head_sha="<unavailable: git rev-parse HEAD failed>"
+            echo "head: $head_sha"
+            subject="$(git log -1 --format=%s 2>/dev/null)" || subject="<unavailable: git log -1 failed>"
+            echo "subject: $subject"
+            dirty_entries="<unavailable: git status --porcelain failed>"
+            if dirty_output="$(git status --porcelain 2>/dev/null)"; then
+              dirty_entries="$(printf '%s' "$dirty_output" | awk 'END { print NR + 0 }')" \
+                || dirty_entries="<unavailable: counting dirty entries failed>"
+            fi
+            echo "dirty entries: $dirty_entries"
+            origin="<unavailable: git remote get-url origin failed>"
+            if origin_raw="$(git remote get-url origin 2>/dev/null)"; then
+              origin="$(printf '%s' "$origin_raw" | sed -E 's#//[^@/]*@#//***@#')" \
+                || origin="<unavailable: sanitising the origin url failed>"
+            fi
+            echo "origin: $origin"
             echo
             echo "## 13. Existing OpenIM related projects"
             echo "Searching the usual roots for a pre-existing OpenIM checkout:"
@@ -190,8 +243,15 @@ jobs:
           go-version: ${{ inputs.go_version }}
 
       - name: Install gomobile
+        # Version reproducibility gap: gomobile is installed at GOMOBILE_VERSION,
+        # but "gomobile init" itself runs
+        # "go install golang.org/x/mobile/cmd/gobind@latest"
+        # (cmd/gomobile/init.go:87 at v0.0.0-20261210021432-8278c22f72ca), so
+        # the gobind binary ends up at whatever @latest resolves to. That cannot
+        # be pinned from this workflow; the evidence step records it.
         run: |
           set -euo pipefail
+          echo "gomobile version input: $GOMOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
           go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
           gomobile init
@@ -246,7 +306,9 @@ jobs:
 
       - name: Record the Rust static library sizes
         # Recorded before the bind so that a bind failure still leaves the
-        # static library evidence behind.
+        # static library evidence behind. Command substitutions are assigned to
+        # variables and their status checked, so a failure records an explicit
+        # marker instead of an empty field.
         run: |
           set +e
           set -uo pipefail
@@ -254,39 +316,101 @@ jobs:
           {
             echo "# Rust Apple static library evidence"
             echo
-            echo "crypto core sha: $(git -C crypto-core rev-parse HEAD)"
+            crypto_sha="$(git -C crypto-core rev-parse HEAD 2>/dev/null)" \
+              || crypto_sha="<unavailable: git -C crypto-core rev-parse HEAD failed>"
+            echo "crypto core sha: $crypto_sha"
             echo "signing: none, the archives are unsigned"
             echo
             echo "| slice | bytes | lipo |"
             echo "|---|---|---|"
             for f in crypto-core/apple/*/libe2ee_crypto_core.a; do
               [ -f "$f" ] || continue
-              slice="$(basename "$(dirname "$f")")"
-              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
-              info="$(lipo -info "$f" 2>&1 || echo unknown)"
+              slice_dir="$(dirname "$f")" || slice_dir="<unavailable: dirname failed>"
+              slice="$(basename "$slice_dir")" || slice="<unavailable: basename failed>"
+              size="$(stat -f%z "$f" 2>/dev/null)" || size="<unavailable: stat -f%z failed>"
+              if ! info="$(lipo -info "$f" 2>&1)"; then
+                info="<unavailable: lipo -info failed: $info>"
+              fi
               echo "| $slice | $size | $info |"
             done
           } > evidence/rust-staticlibs.md
           cat evidence/rust-staticlibs.md
 
       - name: Bind one xcframework per Apple platform
+        # Why a "go" wrapper on PATH: golang.org/x/mobile
+        # v0.0.0-20261210021432-8278c22f72ca (commit
+        # 8278c22f72ca5265d495839eebb0f0512978cd6e) sets its own CGO_LDFLAGS in
+        # cmd/gomobile/env.go:291 and environ(kv) makes kv take precedence over
+        # os.Environ (init.go:350, build.go:375), so an outer CGO_LDFLAGS never
+        # reaches the Go link step. cmd/gomobile/build.go goCmdAt runs
+        # exec.Command("go", subcmd), resolving "go" from PATH, with cmd.Dir set
+        # to a temporary directory, so the wrapper receives absolute static
+        # library paths.
+        # NOT VERIFIED: this wrapper has never been executed on macOS.
         env:
           CGO_ENABLED: "1"
         run: |
           set -euo pipefail
           go get "golang.org/x/mobile@${GOMOBILE_VERSION}"
           mkdir -p build evidence
+          # Resolve the real go before PATH changes and hand it to the wrapper;
+          # the wrapper execs this absolute path, so it never calls itself.
+          E2EE_REAL_GO="$(command -v go)"
+          test -n "$E2EE_REAL_GO"
+          case "$E2EE_REAL_GO" in
+            /*) ;;
+            *) echo "::error::resolved go path is not absolute: $E2EE_REAL_GO"; exit 1 ;;
+          esac
+          export E2EE_REAL_GO
+          wrapper_dir="$PWD/build/go-wrapper"
+          mkdir -p "$wrapper_dir"
+          cat > "$wrapper_dir/go" <<'E2EE_GO_WRAPPER'
+          #!/bin/bash
+          # Appends the current platform's Rust static library and its Apple
+          # frameworks to the CGO_LDFLAGS gomobile already put in the
+          # environment, then runs the real go binary.
+          # Source basis (checked, not executed): golang.org/x/mobile
+          # v0.0.0-20261210021432-8278c22f72ca, commit
+          # 8278c22f72ca5265d495839eebb0f0512978cd6e:
+          #   - cmd/gomobile/env.go:291 writes
+          #     "CGO_LDFLAGS="+cflags+" -arch "+archClang(arch);
+          #   - environ(kv) in cmd/gomobile/env.go lets kv take precedence over
+          #     os.Environ (init.go:350, build.go:375);
+          #   - cmd/gomobile/build.go goCmdAt resolves "go" from PATH with a
+          #     temporary cmd.Dir, hence the absolute path requirement below.
+          # NOT VERIFIED: never executed on macOS; the workflows have never run.
+          set -euo pipefail
+          if [ -z "${E2EE_REAL_GO:-}" ]; then
+            echo "e2ee go wrapper: E2EE_REAL_GO is unset; refusing to run" >&2
+            exit 1
+          fi
+          if [ -n "${E2EE_APPLE_STATICLIB:-}" ]; then
+            case "$E2EE_APPLE_STATICLIB" in
+              /*) ;;
+              *) echo "e2ee go wrapper: E2EE_APPLE_STATICLIB is not absolute: $E2EE_APPLE_STATICLIB" >&2; exit 1 ;;
+            esac
+            # Append only: never replace the CGO_LDFLAGS gomobile set.
+            export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$E2EE_APPLE_STATICLIB -framework Security -framework CoreFoundation"
+          fi
+          exec "$E2EE_REAL_GO" "$@"
+          E2EE_GO_WRAPPER
+          chmod +x "$wrapper_dir/go"
+          export PATH="$wrapper_dir:$PATH"
           bind() {
             name="$1"
             target="$2"
             archive="$3"
+            case "$archive" in
+              /*) ;;
+              *) echo "::error::static library path is not absolute: $archive"; exit 1 ;;
+            esac
+            test -f "$archive"
             echo "=== $name ($target) ==="
             mkdir -p "build/$name"
-            CGO_LDFLAGS="$archive -framework Security -framework CoreFoundation" \
-              gomobile bind -v -trimpath -ldflags "-s -w" -tags e2ee_cgo \
-                -target="$target" \
-                -o "build/$name/OpenIMCore.xcframework" \
-                ./open_im_sdk/ ./open_im_sdk_callback/
+            E2EE_APPLE_STATICLIB="$archive" gomobile bind -v -trimpath -ldflags "-s -w" -tags e2ee_cgo \
+              -target="$target" \
+              -o "build/$name/OpenIMCore.xcframework" \
+              ./open_im_sdk/ ./open_im_sdk_callback/
             test -d "build/$name/OpenIMCore.xcframework"
             inner="$(find "build/$name/OpenIMCore.xcframework" -maxdepth 2 -type d -name '*.framework' | head -n 1)"
             if [ -z "$inner" ]; then
@@ -318,20 +442,51 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p evidence
-          go list -tags e2ee_cgo -deps ./open_im_sdk/ ./open_im_sdk_callback/ \
-            > evidence/go-deps-e2ee_cgo.txt 2>&1 || true
+          if go list -deps ./open_im_sdk/ ./open_im_sdk_callback/ \
+            > evidence/go-deps-default.txt 2>&1; then
+            default_list_status=ok
+          else
+            default_list_status=failed
+          fi
+          if go list -tags e2ee_cgo -deps ./open_im_sdk/ ./open_im_sdk_callback/ \
+            > evidence/go-deps-e2ee_cgo.txt 2>&1; then
+            tagged_list_status=ok
+          else
+            tagged_list_status=failed
+          fi
           if grep -q '/pkg/crypto$' evidence/go-deps-e2ee_cgo.txt; then
             linked=true
           else
             linked=false
           fi
-          echo "linked=$linked"
-          echo "linked=$linked" >> "$GITHUB_OUTPUT"
+          if grep -q '/pkg/identity$' evidence/go-deps-e2ee_cgo.txt; then
+            identity_linked=true
+          else
+            identity_linked=false
+          fi
+          default_dep_count="$(awk 'END { print NR }' evidence/go-deps-default.txt 2>/dev/null)" \
+            || default_dep_count="<unavailable>"
+          tagged_dep_count="$(awk 'END { print NR }' evidence/go-deps-e2ee_cgo.txt 2>/dev/null)" \
+            || tagged_dep_count="<unavailable>"
+          {
+            echo "linked=$linked"
+            echo "identity_linked=$identity_linked"
+            echo "default_list_status=$default_list_status"
+            echo "tagged_list_status=$tagged_list_status"
+            echo "default_dep_count=$default_dep_count"
+            echo "tagged_dep_count=$tagged_dep_count"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Record the evidence
         env:
           CRYPTO_CORE_REPOSITORY: ${{ inputs.crypto_core_repository }}
           CRYPTO_CORE_REF: ${{ inputs.crypto_core_ref }}
+          E2EE_LINKED: ${{ steps.linkage.outputs.linked }}
+          E2EE_IDENTITY_LINKED: ${{ steps.linkage.outputs.identity_linked }}
+          E2EE_DEFAULT_LIST_STATUS: ${{ steps.linkage.outputs.default_list_status }}
+          E2EE_TAGGED_LIST_STATUS: ${{ steps.linkage.outputs.tagged_list_status }}
+          E2EE_DEFAULT_DEP_COUNT: ${{ steps.linkage.outputs.default_dep_count }}
+          E2EE_TAGGED_DEP_COUNT: ${{ steps.linkage.outputs.tagged_dep_count }}
         run: |
           set +e
           set -uo pipefail
@@ -342,21 +497,42 @@ jobs:
             echo "signing: none, the artifact is unsigned and not notarised"
             echo "distribution: workflow artifact only, no GitHub Release"
             echo
-            echo "sdk core sha: $(git rev-parse HEAD)"
-            echo "sdk core subject: $(git log -1 --format=%s)"
+            sdk_sha="$(git rev-parse HEAD 2>/dev/null)" || sdk_sha="<unavailable: git rev-parse HEAD failed>"
+            echo "sdk core sha: $sdk_sha"
+            sdk_subject="$(git log -1 --format=%s 2>/dev/null)" || sdk_subject="<unavailable: git log -1 failed>"
+            echo "sdk core subject: $sdk_subject"
             echo "crypto core repository: $CRYPTO_CORE_REPOSITORY"
             echo "crypto core ref input: $CRYPTO_CORE_REF"
-            echo "crypto core sha: $(git -C crypto-core rev-parse HEAD)"
-            echo "crypto core subject: $(git -C crypto-core log -1 --format=%s)"
-            echo "go: $(go version 2>&1 || echo unknown)"
-            echo "gomobile module: $(go list -m golang.org/x/mobile 2>/dev/null || echo unknown)"
-            echo "protoc: $(protoc --version 2>&1 || echo unknown)"
+            crypto_sha="$(git -C crypto-core rev-parse HEAD 2>/dev/null)" || crypto_sha="<unavailable: git -C crypto-core rev-parse HEAD failed>"
+            echo "crypto core sha: $crypto_sha"
+            crypto_subject="$(git -C crypto-core log -1 --format=%s 2>/dev/null)" || crypto_subject="<unavailable: git -C crypto-core log -1 failed>"
+            echo "crypto core subject: $crypto_subject"
+            if go_version="$(go version 2>&1)"; then
+              echo "go: $go_version"
+            else
+              echo "go: <unavailable: go version failed: $go_version>"
+            fi
+            if xmobile_version="$(go list -m golang.org/x/mobile 2>&1)"; then
+              echo "gomobile module: $xmobile_version"
+            else
+              echo "gomobile module: <unavailable: go list -m golang.org/x/mobile failed: $xmobile_version>"
+            fi
+            echo "gomobile version input: $GOMOBILE_VERSION"
+            echo "gobind: still installed by gomobile init with @latest (cmd/gomobile/init.go:87); gobind version reproducibility is unresolved"
+            if protoc_version="$(protoc --version 2>&1)"; then
+              echo "protoc: $protoc_version"
+            else
+              echo "protoc: <unavailable: protoc --version failed: $protoc_version>"
+            fi
             echo
             echo "## e2ee linkage"
             echo
-            echo "pkg/crypto present in the bound dependency graph: ${{ steps.linkage.outputs.linked }}"
+            echo "pkg/crypto present in the bound dependency graph: $E2EE_LINKED"
+            echo "pkg/identity present in the bound dependency graph: $E2EE_IDENTITY_LINKED"
+            echo "go list -deps (no tags) status: $E2EE_DEFAULT_LIST_STATUS, package count: $E2EE_DEFAULT_DEP_COUNT"
+            echo "go list -tags e2ee_cgo -deps status: $E2EE_TAGGED_LIST_STATUS, package count: $E2EE_TAGGED_DEP_COUNT"
             echo
-            echo "When this is false the produced xcframework does not contain the native"
+            echo "When pkg/crypto is false, the produced xcframework does not contain the native"
             echo "E2EE core, because the bound packages do not import pkg/crypto. The build"
             echo "tag alone cannot pull a package that is not in the dependency graph. This"
             echo "check reads the dependency graph, not the symbols of the final binary."
@@ -372,9 +548,16 @@ jobs:
               case "$f" in
                 */Headers/*|*.plist|*.modulemap) continue ;;
               esac
-              slice="$(basename "$(dirname "$(dirname "$f")")")"
-              size="$(stat -f%z "$f" 2>/dev/null || echo unknown)"
-              digest="$(shasum -a 256 "$f" 2>/dev/null | awk '{print $1}' || echo unknown)"
+              slice_dir="$(dirname "$f")" || slice_dir="<unavailable: dirname failed>"
+              slice_dir="$(dirname "$slice_dir")" || slice_dir="<unavailable: dirname failed>"
+              slice="$(basename "$slice_dir")" || slice="<unavailable: basename failed>"
+              size="$(stat -f%z "$f" 2>/dev/null)" || size="<unavailable: stat -f%z failed>"
+              if digest_line="$(shasum -a 256 "$f" 2>/dev/null)"; then
+                digest="$(printf '%s' "$digest_line" | awk '{print $1}')" \
+                  || digest="<unavailable: parsing shasum output failed>"
+              else
+                digest="<unavailable: shasum -a 256 failed>"
+              fi
               echo "| $slice | $size | $digest |"
             done
             echo
