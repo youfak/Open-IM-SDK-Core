@@ -82,12 +82,52 @@ var (
 	// ErrSessionNotFound means no usable session exists for the remote
 	// address.
 	ErrSessionNotFound = errors.New("signal: no usable session for the remote address")
-	// ErrSignalProtocol covers every other Signal failure: an invalid
-	// address, a malformed bundle or message, a failed decryption, a negative
-	// timestamp and any other protocol error. The cases are not distinguished
-	// any further beyond the three more specific sentinels.
+	// ErrSignalProtocol covers the remaining Signal failures reported by the
+	// crypto core: an invalid address, a malformed bundle or message, a
+	// negative timestamp and any other protocol error, plus the argument
+	// checks this package runs before an FFI call.
+	//
+	// Two Signal failures deliberately do not map to it. A failed decryption
+	// is ErrAuthenticationFailed (native status -23), the same sentinel the
+	// AEAD surface uses, so a caller cannot tell a forged message from a
+	// truncated one. An unknown or already released device handle is
+	// ErrSignalDeviceHandle.
 	ErrSignalProtocol = errors.New("signal: protocol operation failed")
+
+	// ErrSignalDeviceHandle means the Signal device handle is unknown to the
+	// crypto core or has already been released.
+	//
+	// The native invalid-handle status is shared by the Ed25519 key registry
+	// and the Signal device registry, so a handle error also matches
+	// ErrInvalidHandle and callers that already test for it keep working.
+	// The message names the Signal device, never an Ed25519 key.
+	ErrSignalDeviceHandle = errors.New("signal: unknown or already released device handle")
 )
+
+// signalHandleError reports an unknown or already released Signal device
+// handle.
+//
+// It unwraps to ErrSignalDeviceHandle and additionally matches
+// ErrInvalidHandle through errors.Is, so the shared native status code stays
+// compatible while the text no longer claims an Ed25519 key handle. It
+// carries no key material, plaintext or ciphertext.
+type signalHandleError struct{ op string }
+
+func (e *signalHandleError) Error() string {
+	return e.op + ": " + ErrSignalDeviceHandle.Error()
+}
+
+// Unwrap exposes the Signal specific sentinel.
+func (e *signalHandleError) Unwrap() error { return ErrSignalDeviceHandle }
+
+// Is reports true for both handle sentinels: the Signal one this error
+// unwraps to, and the shared Ed25519 one behind the same native status.
+func (e *signalHandleError) Is(target error) bool {
+	return target == ErrSignalDeviceHandle || target == ErrInvalidHandle
+}
+
+// errSignalHandle builds the handle error for one Signal operation.
+func errSignalHandle(op string) error { return &signalHandleError{op: op} }
 
 // SignalDevice is one Signal device held by the crypto core.
 //

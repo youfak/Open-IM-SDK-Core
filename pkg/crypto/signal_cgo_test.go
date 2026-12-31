@@ -5,6 +5,7 @@ package crypto
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -381,5 +382,45 @@ func TestNativeSignalRejectsNegativeTimestamps(t *testing.T) {
 	}
 	if string(plaintext) != "still works" {
 		t.Fatalf("decrypted %q, want %q", plaintext, "still works")
+	}
+}
+
+// TestNativeSignalHandleErrorsNameTheSignalDevice pins the handle error
+// contract. The native invalid-handle status is shared with the Ed25519 key
+// registry, so a Signal handle error must still match ErrInvalidHandle, and
+// it must additionally match ErrSignalDeviceHandle and must never describe
+// an Ed25519 key handle.
+func TestNativeSignalHandleErrorsNameTheSignalDevice(t *testing.T) {
+	unknown := &nativeSignalDevice{handle: 1 << 40}
+	closed := newTestSignalDevice(t, signalAliceAccount, signalAliceDeviceID)
+	if err := closed.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	_, libraryErr := unknown.IdentityPublicKey()
+	if libraryErr == nil {
+		t.Fatal("the library must reject a handle it never issued")
+	}
+	_, wrapperErr := closed.IdentityPublicKey()
+	if wrapperErr == nil {
+		t.Fatal("the wrapper must refuse a closed device")
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"library rejects an unknown handle", libraryErr},
+		{"wrapper refuses a closed device", wrapperErr},
+	} {
+		if !errors.Is(tc.err, ErrSignalDeviceHandle) {
+			t.Fatalf("%s: err = %v, want ErrSignalDeviceHandle", tc.name, tc.err)
+		}
+		if !errors.Is(tc.err, ErrInvalidHandle) {
+			t.Fatalf("%s: err = %v, want ErrInvalidHandle", tc.name, tc.err)
+		}
+		if strings.Contains(tc.err.Error(), "ed25519") {
+			t.Fatalf("%s: err = %v, must not describe an Ed25519 key handle", tc.name, tc.err)
+		}
 	}
 }

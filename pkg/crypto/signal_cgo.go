@@ -58,7 +58,7 @@ func NewSignalDevice(account string, deviceID uint32) (SignalDevice, error) {
 	code := int32(C.e2ee_core_signal_device_new(
 		slicePtr(accountBytes), C.size_t(len(accountBytes)),
 		C.uint32_t(deviceID), &handle))
-	if err := ffiError(op, code); err != nil {
+	if err := signalFFIError(op, code); err != nil {
 		return nil, err
 	}
 	return &nativeSignalDevice{handle: handle}, nil
@@ -70,7 +70,7 @@ func (d *nativeSignalDevice) IdentityPublicKey() ([]byte, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
-		return nil, fmt.Errorf("%s: %w", op, ErrInvalidHandle)
+		return nil, errSignalHandle(op)
 	}
 	out := make([]byte, signalIdentityKeyCap)
 	var outLen C.size_t
@@ -78,7 +78,7 @@ func (d *nativeSignalDevice) IdentityPublicKey() ([]byte, error) {
 		d.handle,
 		(*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)),
 		&outLen))
-	if err := ffiError(op, code); err != nil {
+	if err := signalFFIError(op, code); err != nil {
 		return nil, err
 	}
 	if int(outLen) > len(out) {
@@ -102,7 +102,7 @@ func (d *nativeSignalDevice) PreKeyBundleGenerate(nowMs int64, preKeyID, signedP
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
-		return nil, fmt.Errorf("%s: %w", op, ErrInvalidHandle)
+		return nil, errSignalHandle(op)
 	}
 	out := make([]byte, SignalPreKeyBundleMaxLen)
 	var outLen C.size_t
@@ -115,7 +115,7 @@ func (d *nativeSignalDevice) PreKeyBundleGenerate(nowMs int64, preKeyID, signedP
 		return nil, errf("%s: %w: the crypto core refused the %d byte bundle buffer; supply the whole upper bound in one call, no retry is attempted",
 			op, ErrBufferTooSmall, len(out))
 	}
-	if err := ffiError(op, code); err != nil {
+	if err := signalFFIError(op, code); err != nil {
 		return nil, err
 	}
 	if int(outLen) > len(out) {
@@ -140,7 +140,7 @@ func (d *nativeSignalDevice) InitiateSession(remoteAccount string, remoteDeviceI
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
-		return fmt.Errorf("%s: %w", op, ErrInvalidHandle)
+		return errSignalHandle(op)
 	}
 	accountBytes := []byte(remoteAccount)
 	code := int32(C.e2ee_core_signal_session_initiate(
@@ -149,7 +149,7 @@ func (d *nativeSignalDevice) InitiateSession(remoteAccount string, remoteDeviceI
 		C.uint32_t(remoteDeviceID),
 		slicePtr(bundle), C.size_t(len(bundle)),
 		C.int64_t(nowMs)))
-	return ffiError(op, code)
+	return signalFFIError(op, code)
 }
 
 // Seal implements SignalDevice.
@@ -173,7 +173,7 @@ func (d *nativeSignalDevice) Seal(remoteAccount string, remoteDeviceID uint32, p
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
-		return nil, 0, fmt.Errorf("%s: %w", op, ErrInvalidHandle)
+		return nil, 0, errSignalHandle(op)
 	}
 	accountBytes := []byte(remoteAccount)
 	out := make([]byte, len(plaintext)+SignalPreKeyBundleMaxLen)
@@ -192,7 +192,7 @@ func (d *nativeSignalDevice) Seal(remoteAccount string, remoteDeviceID uint32, p
 		return nil, 0, errf("%s: %w: the crypto core refused the %d byte ciphertext buffer after consuming ratchet state; the caller must supply enough capacity in one call and must not retry",
 			op, ErrBufferTooSmall, len(out))
 	}
-	if err := ffiError(op, code); err != nil {
+	if err := signalFFIError(op, code); err != nil {
 		Wipe(out)
 		return nil, 0, err
 	}
@@ -233,7 +233,7 @@ func (d *nativeSignalDevice) Open(remoteAccount string, remoteDeviceID uint32, k
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
-		return nil, fmt.Errorf("%s: %w", op, ErrInvalidHandle)
+		return nil, errSignalHandle(op)
 	}
 	accountBytes := []byte(remoteAccount)
 	out := make([]byte, len(ciphertext))
@@ -246,7 +246,7 @@ func (d *nativeSignalDevice) Open(remoteAccount string, remoteDeviceID uint32, k
 		slicePtr(ciphertext), C.size_t(len(ciphertext)),
 		(*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)),
 		&outLen))
-	if err := ffiError(op, code); err != nil {
+	if err := signalFFIError(op, code); err != nil {
 		// The library wipes the whole output buffer before returning and
 		// writes plaintext only after a complete decryption; wipe again so a
 		// failed call never leaves plaintext behind in Go memory either.
@@ -270,5 +270,16 @@ func (d *nativeSignalDevice) Close() error {
 	}
 	d.closed = true
 	code := int32(C.e2ee_core_signal_device_release(d.handle))
-	return ffiError("native signal device release", code)
+	return signalFFIError("native signal device release", code)
+}
+
+// signalFFIError maps a native status code for a Signal operation.
+//
+// It differs from ffiError only for the shared invalid-handle status, which
+// must read as a Signal device handle rather than an Ed25519 key handle.
+func signalFFIError(op string, code int32) error {
+	if code == ffiInvalidHandle {
+		return errSignalHandle(op)
+	}
+	return ffiError(op, code)
 }
