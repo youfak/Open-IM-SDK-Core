@@ -21,10 +21,10 @@
 # CGO_LDFLAGS and the PATH "go" wrapper (source check, not an execution):
 # golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca (commit
 # 8278c22f72ca5265d495839eebb0f0512978cd6e) writes its own CGO_LDFLAGS in
-# cmd/gomobile/env.go:291 ("CGO_LDFLAGS="+cflags+" -arch "+archClang(arch)),
+# cmd/gomobile/env.go:286 ("CGO_LDFLAGS="+cflags+" -arch "+archClang(arch)),
 # and environ(kv) in the same file documents and implements that "If a key is
-# in both os.Environ and kv, kv takes precedence" (init.go:350 sets
-# cmd.Env = environ(cmd.Env); build.go:375 sets cmd.Env = env). An outer
+# in both os.Environ and kv, kv takes precedence" (init.go:345 sets
+# cmd.Env = environ(cmd.Env); build.go:370 sets cmd.Env = env). An outer
 # CGO_LDFLAGS is therefore overwritten and never reaches the Go link step.
 # cmd/gomobile/build.go goCmdAt runs exec.Command("go", subcmd), resolving "go"
 # from PATH, with cmd.Dir set to a temporary directory. So the bind step puts
@@ -35,8 +35,16 @@
 # macOS and this workflow has NEVER been run: treat the wrapper as unverified
 # until a first run produces evidence.
 #
+# Go toolchain requirement (source check, not an execution): the pinned
+# golang.org/x/mobile revision declares "go 1.26.0" in its go.mod, so
+# go_version defaults to 1.26. A lower default such as 1.24 would only work
+# through an implicit GOTOOLCHAIN=auto toolchain switch, which would make the
+# recorded "go version" evidence disagree with the toolchain that actually
+# built the artifact. The evidence step therefore also records
+# "go env GOTOOLCHAIN" and the go_version input.
+#
 # Version reproducibility gap, recorded rather than hidden: gomobile_version
-# is pinned by default to the same checked revision, but cmd/gomobile/init.go:87
+# is pinned by default to the same checked revision, but cmd/gomobile/init.go:82
 # runs "go install golang.org/x/mobile/cmd/gobind@latest" during
 # "gomobile init", which replaces the pinned gobind with whatever latest
 # resolves to. gobind cannot be pinned from this workflow; the evidence file
@@ -74,9 +82,9 @@ on:
         default: "35.1"
         type: string
       go_version:
-        description: "Go toolchain used for the bind"
+        description: "Go toolchain used for the bind (must be >= 1.26.0: the pinned golang.org/x/mobile declares go 1.26.0)"
         required: true
-        default: "1.24"
+        default: "1.26"
         type: string
       gomobile_version:
         description: "golang.org/x/mobile version used for bind (gobind is still installed @latest by gomobile init)"
@@ -246,7 +254,7 @@ jobs:
         # Version reproducibility gap: gomobile is installed at GOMOBILE_VERSION,
         # but "gomobile init" itself runs
         # "go install golang.org/x/mobile/cmd/gobind@latest"
-        # (cmd/gomobile/init.go:87 at v0.0.0-20261210021432-8278c22f72ca), so
+        # (cmd/gomobile/init.go:82 at v0.0.0-20261210021432-8278c22f72ca), so
         # the gobind binary ends up at whatever @latest resolves to. That cannot
         # be pinned from this workflow; the evidence step records it.
         run: |
@@ -340,17 +348,25 @@ jobs:
         # Why a "go" wrapper on PATH: golang.org/x/mobile
         # v0.0.0-20261210021432-8278c22f72ca (commit
         # 8278c22f72ca5265d495839eebb0f0512978cd6e) sets its own CGO_LDFLAGS in
-        # cmd/gomobile/env.go:291 and environ(kv) makes kv take precedence over
-        # os.Environ (init.go:350, build.go:375), so an outer CGO_LDFLAGS never
+        # cmd/gomobile/env.go:286 and environ(kv) makes kv take precedence over
+        # os.Environ (init.go:345, build.go:370), so an outer CGO_LDFLAGS never
         # reaches the Go link step. cmd/gomobile/build.go goCmdAt runs
         # exec.Command("go", subcmd), resolving "go" from PATH, with cmd.Dir set
         # to a temporary directory, so the wrapper receives absolute static
         # library paths.
         # NOT VERIFIED: this wrapper has never been executed on macOS.
+        # Scope: the PATH prefix below lives only in the shell of this step. It
+        # must never be written to GITHUB_PATH: the later linkage measurement
+        # and evidence steps must keep calling the real go, and the wrapper
+        # would refuse to run there anyway because E2EE_REAL_GO is not
+        # persisted across steps.
         env:
           CGO_ENABLED: "1"
         run: |
           set -euo pipefail
+          # This updates go.mod/go.sum in the runner workspace only; nothing is
+          # committed or pushed, and the linkage measurement below reads the
+          # dependency graph after this update.
           go get "golang.org/x/mobile@${GOMOBILE_VERSION}"
           mkdir -p build evidence
           # Resolve the real go before PATH changes and hand it to the wrapper;
@@ -372,10 +388,10 @@ jobs:
           # Source basis (checked, not executed): golang.org/x/mobile
           # v0.0.0-20261210021432-8278c22f72ca, commit
           # 8278c22f72ca5265d495839eebb0f0512978cd6e:
-          #   - cmd/gomobile/env.go:291 writes
+          #   - cmd/gomobile/env.go:286 writes
           #     "CGO_LDFLAGS="+cflags+" -arch "+archClang(arch);
           #   - environ(kv) in cmd/gomobile/env.go lets kv take precedence over
-          #     os.Environ (init.go:350, build.go:375);
+          #     os.Environ (init.go:345, build.go:370);
           #   - cmd/gomobile/build.go goCmdAt resolves "go" from PATH with a
           #     temporary cmd.Dir, hence the absolute path requirement below.
           # NOT VERIFIED: never executed on macOS; the workflows have never run.
@@ -412,7 +428,7 @@ jobs:
               -o "build/$name/OpenIMCore.xcframework" \
               ./open_im_sdk/ ./open_im_sdk_callback/
             test -d "build/$name/OpenIMCore.xcframework"
-            inner="$(find "build/$name/OpenIMCore.xcframework" -maxdepth 2 -type d -name '*.framework' | head -n 1)"
+            inner="$(find "build/$name/OpenIMCore.xcframework" -maxdepth 2 -type d -name '*.framework' | head -n 1 || true)"
             if [ -z "$inner" ]; then
               echo "::error::gomobile produced no .framework inside build/$name/OpenIMCore.xcframework"
               find "build/$name/OpenIMCore.xcframework" -maxdepth 3 2>/dev/null | head -50
@@ -481,6 +497,7 @@ jobs:
         env:
           CRYPTO_CORE_REPOSITORY: ${{ inputs.crypto_core_repository }}
           CRYPTO_CORE_REF: ${{ inputs.crypto_core_ref }}
+          E2EE_GO_VERSION_INPUT: ${{ inputs.go_version }}
           E2EE_LINKED: ${{ steps.linkage.outputs.linked }}
           E2EE_IDENTITY_LINKED: ${{ steps.linkage.outputs.identity_linked }}
           E2EE_DEFAULT_LIST_STATUS: ${{ steps.linkage.outputs.default_list_status }}
@@ -512,13 +529,19 @@ jobs:
             else
               echo "go: <unavailable: go version failed: $go_version>"
             fi
+            echo "go version input: $E2EE_GO_VERSION_INPUT"
+            if gotoolchain="$(go env GOTOOLCHAIN 2>&1)"; then
+              echo "go env GOTOOLCHAIN: $gotoolchain"
+            else
+              echo "go env GOTOOLCHAIN: <unavailable: go env GOTOOLCHAIN failed: $gotoolchain>"
+            fi
             if xmobile_version="$(go list -m golang.org/x/mobile 2>&1)"; then
               echo "gomobile module: $xmobile_version"
             else
               echo "gomobile module: <unavailable: go list -m golang.org/x/mobile failed: $xmobile_version>"
             fi
             echo "gomobile version input: $GOMOBILE_VERSION"
-            echo "gobind: still installed by gomobile init with @latest (cmd/gomobile/init.go:87); gobind version reproducibility is unresolved"
+            echo "gobind: still installed by gomobile init with @latest (cmd/gomobile/init.go:82); gobind version reproducibility is unresolved"
             if protoc_version="$(protoc --version 2>&1)"; then
               echo "protoc: $protoc_version"
             else
