@@ -212,7 +212,7 @@ func (w *JSWebSocket) dial(ctx context.Context, urlStr string, req map[string]an
 	if apiResp.ErrCode == 0 {
 		return conn, httpResp, nil
 	}
-	log.ZDebug(ctx, "ws msg read resp", "data", string(data))
+	log.ZDebug(ctx, "ws msg read resp", "errCode", apiResp.ErrCode, "dataBytes", len(data)) // never log the raw response body (DEC-81 B4)
 	httpResp.Body = io.NopCloser(bytes.NewReader(data))
 	return conn, httpResp, fmt.Errorf("read response error %d %s %s",
 		apiResp.ErrCode, apiResp.ErrMsg, apiResp.ErrDlt)

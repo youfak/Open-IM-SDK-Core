@@ -30,6 +30,9 @@ const (
 	ffiSignatureInvalid    int32 = -14
 	ffiRegistryPoisoned    int32 = -15
 
+	ffiInvalidFormat    int32 = -16
+	ffiInvalidChunkSize int32 = -17
+
 	ffiSignalInvalidAddress    int32 = -18
 	ffiSignalInvalidBundle     int32 = -19
 	ffiSignalInvalidMessage    int32 = -20
@@ -38,6 +41,20 @@ const (
 	ffiSignalDecryptionFailed  int32 = -23
 	ffiSignalProtocolFailure   int32 = -24
 	ffiSignalInvalidTimestamp  int32 = -25
+	ffiSignalInvalidState      int32 = -26
+
+	ffiMLSInvalidIdentity    int32 = -27
+	ffiMLSInvalidGroupID     int32 = -28
+	ffiMLSGroupNotFound      int32 = -29
+	ffiMLSGroupExists        int32 = -30
+	ffiMLSInvalidWelcome     int32 = -31
+	ffiMLSMemberNotFound     int32 = -32
+	ffiMLSInvalidMessage     int32 = -33
+	ffiMLSMessageRejected    int32 = -34
+	ffiMLSUnsupportedMessage int32 = -35
+	ffiMLSProtocolFailure    int32 = -36
+	ffiMLSInvalidState       int32 = -37
+	ffiMLSLimitExceeded      int32 = -38
 )
 
 // ffiABIVersion is the ABI version this build was written against. A library
@@ -83,12 +100,18 @@ func ffiError(op string, code int32) error {
 		return errf("%s: %w", op, ErrSignatureInvalid)
 	case ffiRegistryPoisoned:
 		return errf("%s: %w", op, ErrKeyRegistryPoisoned)
+	case ffiInvalidFormat:
+		return errf("%s: %w", op, ErrAttachmentFormat)
+	case ffiInvalidChunkSize:
+		return errf("%s: %w", op, ErrAttachmentChunkSize)
 	case ffiSignalUntrustedIdentity:
 		return errf("%s: %w", op, ErrUntrustedIdentity)
 	case ffiSignalSessionNotFound:
 		return errf("%s: %w", op, ErrSessionNotFound)
 	case ffiSignalDecryptionFailed:
 		return errf("%s: %w", op, ErrAuthenticationFailed)
+	case ffiSignalInvalidState:
+		return errf("%s: %w", op, ErrSignalState)
 	case ffiSignalInvalidAddress, ffiSignalInvalidBundle, ffiSignalInvalidMessage,
 		ffiSignalProtocolFailure, ffiSignalInvalidTimestamp:
 		return errf("%s: %w", op, ErrSignalProtocol)

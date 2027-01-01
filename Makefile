@@ -248,6 +248,11 @@ lint: tools.verify.golangci-lint
 test: 
 	@$(GO) test ./... 
 
+## test-e2ee: Run the end-to-end encryption tests against the crypto core
+.PHONY: test-e2ee
+test-e2ee:
+	@scripts/test-e2ee.sh
+
 ## cover: Run unit test with coverage.
 .PHONY: cover
 cover: test

@@ -45,6 +45,8 @@ type multipartFixture struct {
 	failPart                       int
 	passPart                       int
 	failAPI                        string
+	signQuery                      string
+	signURLSuffix                  string
 }
 
 func newMultipartFixture(t *testing.T, partSize, size int64) *multipartFixture {
@@ -132,7 +134,7 @@ func (f *multipartFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		parts := make([]*third.SignPart, 0, len(req.PartNumbers))
 		for _, number := range req.PartNumbers {
-			parts = append(parts, &third.SignPart{PartNumber: number, Url: fmt.Sprintf("http://%s/put/%d", r.Host, number)})
+			parts = append(parts, &third.SignPart{PartNumber: number, Url: fmt.Sprintf("http://%s/put/%d%s%s", r.Host, number, f.signQuery, f.signURLSuffix)})
 		}
 		f.mu.Lock()
 		f.signs++

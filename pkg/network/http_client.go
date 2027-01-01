@@ -97,7 +97,7 @@ func ApiPost(ctx context.Context, api string, req, resp any) (err error) {
 	}
 
 	// Set headers for the request.
-	log.ZDebug(ctx, "ApiRequest", "url", reqUrl, "token", ctxInfo.Token(), "body", string(reqBody))
+	log.ZDebug(ctx, "ApiRequest", "url", reqUrl, "bodyBytes", len(reqBody)) // never log the token or the request body (DEC-81 B4)
 	request.ContentLength = int64(len(reqBody))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("operationID", operationID)
@@ -143,13 +143,13 @@ func ApiPost(ctx context.Context, api string, req, resp any) (err error) {
 	}
 
 	// Log the response for debugging purposes.
-	log.ZDebug(ctx, "ApiResponse", "url", reqUrl, "status", response.Status, "body", string(respBody))
+	log.ZDebug(ctx, "ApiResponse", "url", reqUrl, "status", response.Status, "bodyBytes", len(respBody)) // never log the response body: it carries tokens (DEC-81 B4)
 
 	// Unmarshal the response body into the ApiResponse structure.
 	var baseApi ApiResponse
 	if err := json.Unmarshal(respBody, &baseApi); err != nil {
 		log.ZError(ctx, "ApiResponse", err, "type", "api code parse")
-		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("api %s json.Unmarshal(%q, %T) failed %s", api, string(respBody), &baseApi, err.Error()))
+		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("api %s json.Unmarshal(%T) failed %s", api, &baseApi, err.Error())) // the raw body is not embedded: it carries tokens (DEC-81 B4)
 	}
 
 	// Check if the API returned an error code and handle it.
@@ -167,8 +167,8 @@ func ApiPost(ctx context.Context, api string, req, resp any) (err error) {
 
 	// Unmarshal the actual data part of the response into the provided response object.
 	if err := json.Unmarshal(baseApi.Data, resp); err != nil {
-		log.ZError(ctx, "ApiResponse", err, "type", "api data parse", "data", string(baseApi.Data), "bind", fmt.Sprintf("%T", resp))
-		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("json.Unmarshal(%q, %T) failed %s", string(baseApi.Data), resp, err.Error()))
+		log.ZError(ctx, "ApiResponse", err, "type", "api data parse", "bind", fmt.Sprintf("%T", resp)) // never log the response data: it carries tokens (DEC-81 B4)
+		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("json.Unmarshal(%T) failed %s", resp, err.Error())) // the raw data is not embedded: it carries tokens (DEC-81 B4)
 	}
 
 	return nil

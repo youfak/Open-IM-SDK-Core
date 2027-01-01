@@ -288,7 +288,7 @@ func (c *Conversation) sendMessage(ctx context.Context, s *sdk_struct.MsgStruct,
 	if !ok {
 		return nil, sdkerrs.ErrSdkInternal.WrapMsg("context not found SendMsgCallBack")
 	}
-	log.ZDebug(ctx, "before insert message is", "message", *s)
+	log.ZDebug(ctx, "before insert message is", "message", logMessageStruct(s))
 	if !isOnlineOnly {
 		oldMessage, err := c.db.GetMessage(ctx, lc.ConversationID, s.ClientMsgID)
 		if err != nil {
@@ -319,7 +319,7 @@ func (c *Conversation) sendMessage(ctx context.Context, s *sdk_struct.MsgStruct,
 			}
 		}
 		lc.LatestMsg = utils.StructToJsonString(s)
-		log.ZDebug(ctx, "send message come here", "conversion", *lc)
+		log.ZDebug(ctx, "send message come here", "conversion", logConversation(lc))
 		_ = common.DispatchUpdateConversation(ctx, common.UpdateConNode{ConID: lc.ConversationID, Action: constant.AddConOrUpLatMsg, Args: *lc}, c.ConversationEventQueue())
 	}
 
@@ -526,7 +526,7 @@ func (c *Conversation) sendMessage(ctx context.Context, s *sdk_struct.MsgStruct,
 	if utils.IsContainInt(int(s.ContentType), []int{constant.Picture, constant.Sound, constant.Video, constant.File}) {
 		if !isOnlineOnly {
 			localMessage := MsgStructToLocalChatLog(s)
-			log.ZDebug(ctx, "update message is ", "localMessage", localMessage)
+			log.ZDebug(ctx, "update message is ", "localMessage", logChatLog(localMessage))
 			err = c.db.UpdateMessage(ctx, lc.ConversationID, localMessage)
 			if err != nil {
 				return nil, err
@@ -674,6 +674,14 @@ func (c *Conversation) sendMessageToServer(ctx context.Context, s *sdk_struct.Ms
 		wsMsgData.AtUserIDList = s.AtTextElem.AtUserList
 	}
 	wsMsgData.OfflinePushInfo = offlinePushInfo
+	if err := c.sealOutbound(ctx, &wsMsgData, lc.ConversationID); err != nil {
+		// A message that could not be encrypted is never sent.
+		log.ZError(ctx, "the message was not encrypted and is not sent", err,
+			"conversationID", lc.ConversationID, "clientMsgID", s.ClientMsgID)
+		c.updateMsgStatusAndTriggerConversation(ctx, s.ClientMsgID, "", s.CreateTime,
+			constant.MsgStatusSendFailed, s, lc, isOnlineOnly)
+		return s, err
+	}
 	s.Content = ""
 	var sendMsgResp msg.SendMsgResp
 	//err := c.LongConnMgr.SendReqWaitResp(ctx, &wsMsgData, constant.SendMsg, &sendMsgResp)
@@ -690,13 +698,13 @@ func (c *Conversation) sendMessageToServer(ctx context.Context, s *sdk_struct.Ms
 				sendMsgResp.ClientMsgID = oldMessage.ClientMsgID
 				sendMsgResp.ServerMsgID = oldMessage.ServerMsgID
 			} else {
-				log.ZError(ctx, "send msg to server failed", err, "message", s)
+				log.ZError(ctx, "send msg to server failed", err, "message", logMessageStruct(s))
 				c.updateMsgStatusAndTriggerConversation(ctx, s.ClientMsgID, "", s.CreateTime,
 					constant.MsgStatusSendFailed, s, lc, isOnlineOnly)
 				return s, err
 			}
 		} else {
-			log.ZError(ctx, "send msg to server failed", err, "message", s)
+			log.ZError(ctx, "send msg to server failed", err, "message", logMessageStruct(s))
 			c.updateMsgStatusAndTriggerConversation(ctx, s.ClientMsgID, "", s.CreateTime,
 				constant.MsgStatusSendFailed, s, lc, isOnlineOnly)
 			return s, err
@@ -730,13 +738,13 @@ func (c *Conversation) sendMsg(ctx context.Context, s *sdk_struct.MsgStruct, wsM
 		s.Status = constant.MsgStatusSendSuccess
 		s.ServerMsgID = sendMsgResp.ServerMsgID
 	} else {
-		log.ZDebug(ctx, "the sent message was modified by the server", "before", wsMsgData, "after", sendMsgResp.Modify)
+		log.ZDebug(ctx, "the sent message was modified by the server", "before", logWireMessage(wsMsgData), "after", logWireMessage(sendMsgResp.Modify))
 		chatLog := MsgDataToLocalChatLog(sendMsgResp.Modify)
 		*s = *LocalChatLogToMsgStruct(chatLog)
 		s.Status = constant.MsgStatusSendSuccess
 		conversationID := utils.GetConversationIDByMsg(s)
 		if err := c.db.UpdateMessage(ctx, conversationID, chatLog); err != nil {
-			log.ZError(ctx, "update modify message", err, "conversationID", conversationID, "chatLog", chatLog)
+			log.ZError(ctx, "update modify message", err, "conversationID", conversationID, "chatLog", logChatLog(chatLog))
 		}
 	}
 	return nil
@@ -752,7 +760,7 @@ func (c *Conversation) FindMessageList(ctx context.Context, req []*sdk_params_ca
 	for _, conversationsArgs := range req {
 		localConversation, err := c.db.GetConversation(ctx, conversationsArgs.ConversationID)
 		if err != nil {
-			log.ZError(ctx, "GetConversation err", err, "conversationsArgs", conversationsArgs)
+			log.ZError(ctx, "GetConversation err", err, "conversationID", conversationsArgs.ConversationID, "clientMsgIDCount", len(conversationsArgs.ClientMsgIDList))
 		} else {
 			t := new(tempConversationAndMessageList)
 			t.conversation = localConversation

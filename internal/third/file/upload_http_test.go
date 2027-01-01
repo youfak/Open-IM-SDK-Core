@@ -69,8 +69,11 @@ func TestMultipartHTTPRejectsPUTFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = NewFile().doPut(request.Context(), server.Client(), request.URL, nil, strings.NewReader("part"), 4)
-	if err == nil || !strings.Contains(err.Error(), "status code 500, body part rejected") {
+	if err == nil || !strings.Contains(err.Error(), "status code 500") || !strings.Contains(err.Error(), "bodyBytes 14") {
 		t.Fatalf("PUT failure lost: %v", err)
+	}
+	if strings.Contains(err.Error(), "part rejected") {
+		t.Fatalf("PUT failure error still embeds the response body: %v", err)
 	}
 }
 

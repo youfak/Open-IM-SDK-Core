@@ -835,7 +835,7 @@ func (c *LongConnMgr) reConn(ctx context.Context, num *int) (needRecon bool, err
 	if c.IsCompression {
 		req["compression"] = "gzip"
 	}
-	log.ZDebug(ctx, "conn start", "url", info.WsAddr(), "req", req)
+	log.ZDebug(ctx, "conn start", "url", info.WsAddr()) // never log the handshake request: it carries the token (DEC-81 B4)
 	resp, err := c.conn.Dial(info.WsAddr(), req)
 	if err != nil {
 		c.SetConnectionStatus(Closed)
@@ -844,7 +844,7 @@ func (c *LongConnMgr) reConn(ctx context.Context, num *int) (needRecon bool, err
 			if err != nil {
 				return true, err
 			}
-			log.ZInfo(ctx, "reConn resp", "body", string(body))
+			log.ZInfo(ctx, "reConn resp", "bodyBytes", len(body)) // never log the raw response body (DEC-81 B4)
 			var apiResp struct {
 				ErrCode int    `json:"errCode"`
 				ErrMsg  string `json:"errMsg"`

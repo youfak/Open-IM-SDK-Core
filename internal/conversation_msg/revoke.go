@@ -34,50 +34,62 @@ import (
 func (c *Conversation) doRevokeMsg(ctx context.Context, msg *sdkws.MsgData) error {
 	var tips sdkws.RevokeMsgTips
 	if err := utils.UnmarshalNotificationElem(msg.Content, &tips); err != nil {
-		log.ZWarn(ctx, "unmarshal failed", err, "msg", msg)
+		log.ZWarn(ctx, "unmarshal failed", err, "msg", logWireMessage(msg))
 		return errs.Wrap(err)
 	}
-	log.ZDebug(ctx, "do revokeMessage", "tips", &tips)
+	log.ZDebug(ctx, "do revokeMessage", "tips", logRevokeTips(&tips))
 	return c.revokeMessage(ctx, &tips)
 }
 
 func (c *Conversation) revokeMessage(ctx context.Context, tips *sdkws.RevokeMsgTips) error {
 	revokedMsg, err := c.db.GetMessageBySeq(ctx, tips.ConversationID, tips.Seq)
 	if err != nil {
-		log.ZError(ctx, "GetMessageBySeq failed", err, "tips", &tips)
+		if nothingToDestroyLocally(err) {
+			// This device never held that message: there is nothing to revoke
+			// here.
+			log.ZDebug(ctx, "a revoked message is not on this device", "tips", logRevokeTips(tips))
+			return nil
+		}
+		log.ZError(ctx, "GetMessageBySeq failed", err, "tips", logRevokeTips(tips))
 		return errs.Wrap(err)
 	}
 
+	// A revoked message keeps no attachment: the secrets that open the
+	// attachments of this message go before the message is rewritten.
+	if err := c.removeAttachmentSecrets(ctx, tips.ConversationID, revokedMsg.ClientMsgID); err != nil {
+		log.ZError(ctx, "the attachment secrets of a revoked message were not removed", err, "tips", logRevokeTips(tips))
+		return err
+	}
+
+	// The nickname and the role of the revoker decorate the revocation: a
+	// failure here must not keep a revocation from being applied, because the
+	// notifications of the conversation would then stop before it for good.
 	var revokerRole int32
 	var revokerNickname string
 	if tips.IsAdminRevoke || tips.SesstionType == constant.SingleChatType {
 		_, userName, err := c.getUserNameAndFaceURL(ctx, tips.RevokerUserID)
 		if err != nil {
-			log.ZError(ctx, "GetUserNameAndFaceURL failed", err, "tips", &tips)
-			return errs.Wrap(err)
+			log.ZWarn(ctx, "GetUserNameAndFaceURL failed", err, "tips", logRevokeTips(tips))
 		} else {
 			log.ZDebug(ctx, "revoker user name", "userName", userName)
+			revokerNickname = userName
 		}
-
-		revokerNickname = userName
 	} else if tips.SesstionType == constant.ReadGroupChatType {
 		conversation, err := c.db.GetConversation(ctx, tips.ConversationID)
 		if err != nil {
-			log.ZError(ctx, "GetConversation failed", err, "conversationID", tips.ConversationID)
-			return errs.Wrap(err)
-		}
-
-		groupMember, err := c.group.GetSpecifiedGroupMembersInfo(ctx, conversation.GroupID, []string{tips.RevokerUserID})
-		if err != nil {
-			log.ZError(ctx, "GetGroupMemberInfoByGroupIDUserID failed", err, "tips", &tips)
-			return errs.Wrap(err)
+			log.ZWarn(ctx, "GetConversation failed", err, "conversationID", tips.ConversationID)
 		} else {
-			log.ZDebug(ctx, "revoker member name", "groupMember", groupMember)
-			if len(groupMember) == 0 {
-				revokerNickname = "unknown"
+			groupMember, err := c.group.GetSpecifiedGroupMembersInfo(ctx, conversation.GroupID, []string{tips.RevokerUserID})
+			if err != nil {
+				log.ZWarn(ctx, "GetGroupMemberInfoByGroupIDUserID failed", err, "tips", logRevokeTips(tips))
 			} else {
-				revokerRole = groupMember[0].RoleLevel
-				revokerNickname = groupMember[0].Nickname
+				log.ZDebug(ctx, "revoker member name", "groupMember", groupMember)
+				if len(groupMember) == 0 {
+					revokerNickname = "unknown"
+				} else {
+					revokerRole = groupMember[0].RoleLevel
+					revokerNickname = groupMember[0].Nickname
+				}
 			}
 		}
 	}
@@ -100,49 +112,53 @@ func (c *Conversation) revokeMessage(ctx context.Context, tips *sdkws.RevokeMsgT
 	n.Detail = utils.StructToJsonString(m)
 	if err := c.db.UpdateMessageBySeq(ctx, tips.ConversationID, &model_struct.LocalChatLog{Seq: tips.Seq,
 		Content: utils.StructToJsonString(n), ContentType: constant.RevokeNotification}); err != nil {
-		log.ZError(ctx, "UpdateMessageBySeq failed", err, "tips", &tips)
+		log.ZError(ctx, "UpdateMessageBySeq failed", err, "tips", logRevokeTips(tips))
 		return errs.Wrap(err)
 	}
-	conversation, err := c.db.GetConversation(ctx, tips.ConversationID)
-	if err != nil {
-		log.ZError(ctx, "GetConversation failed", err, "tips", &tips)
-		return errs.Wrap(err)
-	}
-	var latestMsg sdk_struct.MsgStruct
-	utils.JsonStringToStruct(conversation.LatestMsg, &latestMsg)
-	log.ZDebug(ctx, "latestMsg", "latestMsg", &latestMsg, "seq", tips.Seq)
-	if latestMsg.Seq <= tips.Seq {
-		var newLatestMsg sdk_struct.MsgStruct
-		msgs, err := c.db.GetMessageList(ctx, tips.ConversationID, 1, 0, 0, "", false)
-		if err != nil || len(msgs) == 0 {
-			log.ZError(ctx, "GetMessageListNoTime failed", err, "tips", &tips)
-			return errs.Wrap(err)
+	// The message is revoked. What follows refreshes the preview of the
+	// conversation: a failure here must not turn a revocation that happened
+	// into a failure, because a caller that is told so would try again and
+	// announce the revocation twice.
+	if conversation, err := c.db.GetConversation(ctx, tips.ConversationID); err != nil {
+		log.ZWarn(ctx, "the conversation of a revoked message could not be read", err, "tips", logRevokeTips(tips))
+	} else {
+		var latestMsg sdk_struct.MsgStruct
+		utils.JsonStringToStruct(conversation.LatestMsg, &latestMsg)
+		log.ZDebug(ctx, "latestMsg", "latestMsg", logMessageStruct(&latestMsg), "seq", tips.Seq)
+		if latestMsg.Seq <= tips.Seq {
+			msgs, err := c.db.GetMessageList(ctx, tips.ConversationID, 1, 0, 0, "", false)
+			if err != nil || len(msgs) == 0 {
+				log.ZWarn(ctx, "GetMessageListNoTime failed", err, "tips", logRevokeTips(tips))
+			} else {
+				log.ZDebug(ctx, "latestMsg is revoked", "seq", tips.Seq, "msg", logChatLog(msgs[0]))
+				newLatestMsg := *LocalChatLogToMsgStruct(msgs[0])
+				log.ZDebug(ctx, "revoke update conversatoin", "msg", logMessageStruct(&newLatestMsg))
+				if err := c.db.UpdateColumnsConversation(ctx, tips.ConversationID, map[string]interface{}{"latest_msg": utils.StructToJsonString(newLatestMsg),
+					"latest_msg_send_time": newLatestMsg.SendTime}); err != nil {
+					log.ZWarn(ctx, "UpdateColumnsConversation failed", err, "newLatestMsg", logMessageStruct(&newLatestMsg))
+				} else {
+					c.doUpdateConversation(common.Cmd2Value{Value: common.UpdateConNode{Action: constant.ConChange, Args: []string{tips.ConversationID}}})
+				}
+			}
 		}
-		log.ZDebug(ctx, "latestMsg is revoked", "seq", tips.Seq, "msg", msgs[0])
-		newLatestMsg = *LocalChatLogToMsgStruct(msgs[0])
-		log.ZDebug(ctx, "revoke update conversatoin", "msg", utils.StructToJsonString(newLatestMsg))
-		if err := c.db.UpdateColumnsConversation(ctx, tips.ConversationID, map[string]interface{}{"latest_msg": utils.StructToJsonString(newLatestMsg),
-			"latest_msg_send_time": newLatestMsg.SendTime}); err != nil {
-			log.ZError(ctx, "UpdateColumnsConversation failed", err, "newLatestMsg", newLatestMsg)
-		} else {
-			c.doUpdateConversation(common.Cmd2Value{Value: common.UpdateConNode{Action: constant.ConChange, Args: []string{tips.ConversationID}}})
-		}
-
 	}
 	c.msgListener().OnNewRecvMessageRevoked(utils.StructToJsonString(m))
-	msgList, err := c.db.SearchAllMessageByContentType(ctx, conversation.ConversationID, constant.Quote)
+	// The message is revoked and announced. What follows refreshes the quotes
+	// of this conversation: a failure here must not turn a revocation that
+	// happened into a failure, because a caller that is told so would try
+	// again and announce the revocation twice.
+	msgList, err := c.db.SearchAllMessageByContentType(ctx, tips.ConversationID, constant.Quote)
 	if err != nil {
-		log.ZError(ctx, "SearchAllMessageByContentType failed", err, "tips", &tips)
-		return errs.Wrap(err)
+		log.ZError(ctx, "SearchAllMessageByContentType failed", err, "tips", logRevokeTips(tips))
+		return nil
 	}
 
 	for _, v := range msgList {
-		err = c.quoteMsgRevokeHandle(ctx, tips.ConversationID, v, m)
-		if err != nil {
-			log.ZError(ctx, "quote Msg Revoke Handle failed.", err, "chat Log content", v)
+		if err := c.quoteMsgRevokeHandle(ctx, tips.ConversationID, v, m); err != nil {
+			log.ZError(ctx, "quote Msg Revoke Handle failed.", err, "chatLog", logChatLog(v))
 		}
 	}
-	return errs.Wrap(err)
+	return nil
 }
 
 func (c *Conversation) quoteMsgRevokeHandle(ctx context.Context, conversationID string, v *model_struct.LocalChatLog, revokedMsg sdk_struct.MessageRevoked) error {
@@ -166,7 +182,7 @@ func (c *Conversation) quoteMsgRevokeHandle(ctx context.Context, conversationID 
 	s.QuoteMessage.ContentType = constant.RevokeNotification
 	v.Content = utils.StructToJsonString(s)
 	if err := c.db.UpdateMessageBySeq(ctx, conversationID, v); err != nil {
-		log.ZError(ctx, "UpdateMessage failed", err, "v", v)
+		log.ZError(ctx, "UpdateMessage failed", err, "chatLog", logChatLog(v))
 		return errs.Wrap(err)
 	}
 	return nil
@@ -235,13 +251,18 @@ func (c *Conversation) revokeOneMessage(ctx context.Context, conversationID, cli
 		return err
 	}
 
-	c.revokeMessage(ctx, &sdkws.RevokeMsgTips{
+	// The local revocation must be applied: a caller must not be told that a
+	// message was revoked while this device still shows it and still holds
+	// the secrets of its attachments.
+	if err := c.revokeMessage(ctx, &sdkws.RevokeMsgTips{
 		ConversationID: conversationID,
 		Seq:            message.Seq,
 		RevokerUserID:  c.loginUserID,
 		RevokeTime:     timeutil.GetCurrentTimestampBySecond(),
 		SesstionType:   conversation.ConversationType,
 		ClientMsgID:    clientMsgID,
-	})
+	}); err != nil {
+		return err
+	}
 	return nil
 }

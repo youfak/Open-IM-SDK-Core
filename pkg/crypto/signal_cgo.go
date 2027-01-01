@@ -27,6 +27,17 @@ import (
 // 64 leaves room for the type prefix without ever being tight.
 const signalIdentityKeyCap = 64
 
+// signalStateInitialCap is the first buffer size offered when the protocol
+// state is exported. signalStateMaxLen is the largest blob the crypto core
+// will produce or accept (16 MiB).
+//
+// Exporting is a pure read, so a sizing call followed by one retry is safe
+// here, unlike the stateful seal and bundle calls.
+const (
+	signalStateInitialCap = 1024 * 1024
+	signalStateMaxLen     = 16 * 1024 * 1024
+)
+
 // nativeSignalDevice is the cgo binding to a Signal device held by the crypto
 // core. The handle is an opaque positive integer; the identity private key and
 // the session secrets never cross into Go.
@@ -62,6 +73,87 @@ func NewSignalDevice(account string, deviceID uint32) (SignalDevice, error) {
 		return nil, err
 	}
 	return &nativeSignalDevice{handle: handle}, nil
+}
+
+// NewSignalDeviceFromState recreates a device from a blob produced by
+// SignalStateDevice.ExportState.
+//
+// The blob carries the identity key pair, the registration id, every session,
+// every pre-key record, the identities of the peers and the Kyber base-key
+// replay gate, so a restored device continues a conversation exactly where it
+// stopped and keeps the identity it already published.
+//
+// A blob bound to another account or device, of another version, truncated or
+// carrying trailing bytes is refused with ErrSignalState and no device is
+// created.
+func NewSignalDeviceFromState(account string, deviceID uint32, state []byte) (SignalDevice, error) {
+	const op = "native signal device from state"
+	if err := validateSignalAccount(op, account); err != nil {
+		return nil, err
+	}
+	if err := validateSignalDeviceID(op, deviceID); err != nil {
+		return nil, err
+	}
+	if err := checkNativeABI(); err != nil {
+		return nil, err
+	}
+	accountBytes := []byte(account)
+	var handle C.uint64_t
+	code := int32(C.e2ee_core_signal_device_create_from_state(
+		slicePtr(accountBytes), C.size_t(len(accountBytes)),
+		C.uint32_t(deviceID),
+		slicePtr(state), C.size_t(len(state)),
+		&handle))
+	if err := signalFFIError(op, code); err != nil {
+		return nil, err
+	}
+	return &nativeSignalDevice{handle: handle}, nil
+}
+
+// ExportState implements SignalStateDevice.
+//
+// The returned bytes contain the identity private key, every session secret
+// and every pre-key private record. The caller owns them, must place them in
+// protected storage and must never log them or send them anywhere.
+//
+// The call is a pure read, so a too-small buffer may be retried: the crypto
+// core reports the required length and consumes no state.
+func (d *nativeSignalDevice) ExportState() ([]byte, error) {
+	const op = "native signal state export"
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return nil, errSignalHandle(op)
+	}
+	out := make([]byte, signalStateInitialCap)
+	for attempt := 0; attempt < 2; attempt++ {
+		var outLen C.size_t
+		code := int32(C.e2ee_core_signal_state_export(
+			d.handle,
+			(*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)),
+			&outLen))
+		if code == ffiBufferTooSmall {
+			required := int(outLen)
+			if required <= 0 || required > signalStateMaxLen {
+				Wipe(out)
+				return nil, errf("%s: %w: the library reported %d bytes", op, ErrNotReady, required)
+			}
+			out = make([]byte, required)
+			continue
+		}
+		if err := signalFFIError(op, code); err != nil {
+			Wipe(out)
+			return nil, err
+		}
+		if int(outLen) > len(out) {
+			Wipe(out)
+			return nil, errf("%s: %w: library reported %d bytes for a %d byte buffer",
+				op, ErrNotReady, int(outLen), len(out))
+		}
+		return out[:int(outLen)], nil
+	}
+	Wipe(out)
+	return nil, errf("%s: %w: the state buffer could not be sized in two calls", op, ErrNotReady)
 }
 
 // IdentityPublicKey implements SignalDevice.
@@ -123,6 +215,71 @@ func (d *nativeSignalDevice) PreKeyBundleGenerate(nowMs int64, preKeyID, signedP
 			op, ErrNotReady, int(outLen), len(out))
 	}
 	return out[:int(outLen)], nil
+}
+
+// HasSession implements SignalDevice.
+func (d *nativeSignalDevice) HasSession(remoteAccount string, remoteDeviceID uint32) (bool, error) {
+	const op = "native signal session exists"
+	if err := validateSignalAccount(op, remoteAccount); err != nil {
+		return false, err
+	}
+	if err := validateSignalDeviceID(op, remoteDeviceID); err != nil {
+		return false, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return false, errSignalHandle(op)
+	}
+	accountBytes := []byte(remoteAccount)
+	var exists C.uint8_t
+	code := int32(C.e2ee_core_signal_session_exists(
+		d.handle,
+		slicePtr(accountBytes), C.size_t(len(accountBytes)),
+		C.uint32_t(remoteDeviceID),
+		&exists))
+	if err := signalFFIError(op, code); err != nil {
+		return false, err
+	}
+	switch uint8(exists) {
+	case 0:
+		return false, nil
+	case 1:
+		return true, nil
+	default:
+		return false, errf("%s: %w: library reported an unknown session state", op, ErrNotReady)
+	}
+}
+
+// SignalBundleIdentity returns the identity public key and the numeric device
+// id a pre-key bundle blob carries.
+//
+// The blob is validated exactly as it is for session initiation and nothing is
+// consumed, so a caller can bind the bundled identity to the identity an
+// already verified directory entry published before spending key material.
+func SignalBundleIdentity(bundle []byte) ([]byte, uint32, error) {
+	const op = "native signal bundle identity"
+	if len(bundle) == 0 {
+		return nil, 0, fmt.Errorf("%s: %w: empty bundle", op, ErrSignalProtocol)
+	}
+	if err := checkNativeABI(); err != nil {
+		return nil, 0, err
+	}
+	out := make([]byte, signalIdentityKeyCap)
+	var outLen C.size_t
+	var deviceID C.uint8_t
+	code := int32(C.e2ee_core_signal_bundle_identity(
+		slicePtr(bundle), C.size_t(len(bundle)),
+		(*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)),
+		&outLen, &deviceID))
+	if err := signalFFIError(op, code); err != nil {
+		return nil, 0, err
+	}
+	if int(outLen) > len(out) {
+		return nil, 0, errf("%s: %w: library reported %d bytes for a %d byte buffer",
+			op, ErrNotReady, int(outLen), len(out))
+	}
+	return out[:int(outLen)], uint32(deviceID), nil
 }
 
 // InitiateSession implements SignalDevice.

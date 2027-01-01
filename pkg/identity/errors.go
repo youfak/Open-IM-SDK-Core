@@ -48,6 +48,22 @@ var (
 	// ErrDirectoryRollback means a trust update carries an older directory
 	// version than the one already recorded.
 	ErrDirectoryRollback = errors.New("identity: directory version moved backwards")
+	// ErrRotationPending means a prepared rotation exists and has not been
+	// resolved. The outgoing key is not handed out until it is.
+	ErrRotationPending = errors.New("identity: a key rotation is pending and must be resolved")
+	// ErrNoPendingRotation means no prepared rotation exists.
+	ErrNoPendingRotation = errors.New("identity: no key rotation is pending")
+	// ErrRotationMismatch means the rotation a caller supplied is not the
+	// pending record of this account.
+	ErrRotationMismatch = errors.New("identity: the prepared rotation does not match the pending record")
+	// ErrRotationStateMismatch means the key state the server reports matches
+	// neither the current key nor the prepared one, so the pending rotation
+	// cannot be resolved without guessing.
+	ErrRotationStateMismatch = errors.New("identity: the reported key state matches neither the current nor the prepared key")
 	// ErrRandomnessUnavailable means the operating system CSPRNG failed.
 	ErrRandomnessUnavailable = errors.New("identity: no secure randomness available")
+	// ErrStorageRollback means a stored value is older than the generation
+	// this installation already recorded for it. The value is refused: an
+	// older state of a ratchet or of an identity must never be loaded again.
+	ErrStorageRollback = errors.New("identity: stored record is older than the recorded generation")
 )

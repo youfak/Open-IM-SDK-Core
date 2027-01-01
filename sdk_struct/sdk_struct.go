@@ -336,6 +336,10 @@ type IMConfig struct {
 	// Whether to automatically stop goroutines in the background to prevent iOS watchdog issues
 	StopGoroutineOnBackground bool   `json:"stopGoroutineOnBackground"`
 	ProxyURL                  string `json:"proxyURL,omitempty"`
+	// TenantID is the tenant of the end-to-end encrypted deployment. Every
+	// device signature is bound to it, so without it no device identity is
+	// enrolled and the device trust service stays unreachable.
+	TenantID string `json:"tenantID,omitempty"`
 }
 
 type CmdNewMsgComeToConversation struct {

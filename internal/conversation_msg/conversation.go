@@ -162,7 +162,7 @@ func (c *Conversation) fetchMessagesWithGapCheck(ctx context.Context, conversati
 				}
 			}
 			if msg.Status >= constant.MsgStatusHasDeleted {
-				log.ZDebug(ctx, "this message has been deleted or exception message", "msg", msg)
+				log.ZDebug(ctx, "this message has been deleted or exception message", "msg", logChatLog(msg))
 				continue
 			}
 
@@ -239,7 +239,7 @@ func (c *Conversation) fetchMessagesWithGapCheck(ctx context.Context, conversati
 		if err != nil {
 			return nil, err
 		}
-		log.ZDebug(ctx, "fetch more messages", "missingMessages", missingMessages)
+		log.ZDebug(ctx, "fetch more messages", "missingMessages", logValue(missingMessages))
 		return append(validMessages, missingMessages...), nil
 	}
 
@@ -291,7 +291,7 @@ func (c *Conversation) typingStatusUpdate(ctx context.Context, recvID, msgTip st
 	//err = c.LongConnMgr.SendReqWaitResp(ctx, &wsMsgData, constant.SendMsg, &sendMsgResp)
 	err = c.sendMsg(ctx, &s, &wsMsgData, nil)
 	if err != nil {
-		log.ZError(ctx, "send msg to server failed", err, "message", s)
+		log.ZError(ctx, "send msg to server failed", err, "message", logMessageStruct(&s))
 		return err
 	}
 	return nil

@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"unicode/utf8"
@@ -102,7 +103,57 @@ var (
 	// ErrInvalidHandle and callers that already test for it keep working.
 	// The message names the Signal device, never an Ed25519 key.
 	ErrSignalDeviceHandle = errors.New("signal: unknown or already released device handle")
+
+	// ErrSignalState means a persisted state blob is malformed, of another
+	// version, or bound to another account or device. A blob that cannot be
+	// trusted must never be loaded into a device.
+	ErrSignalState = errors.New("signal: the persisted state blob is refused")
+
+	// ErrSignalStateNotFound means the protected storage holds no state for
+	// this device. It is the only condition under which a fresh device may be
+	// created.
+	ErrSignalStateNotFound = errors.New("signal: no persisted state for this device")
+
+	// ErrSignalStateNotPersisted means the protocol state could not be written
+	// to protected storage. The device stops: its in-memory ratchet is ahead
+	// of what a restart would restore, and continuing risks reusing a key or a
+	// nonce.
+	ErrSignalStateNotPersisted = errors.New("signal: the protocol state could not be persisted")
 )
+
+// SignalStateStore is the protected storage of the Signal protocol state of
+// one device.
+//
+// An implementation must satisfy the same rules as a platform secure store:
+// values are protected by the operating system, a write is atomic, values
+// survive a restart, concurrent calls are safe, and nothing is ever logged or
+// written to an unprotected place. A missing value is reported as
+// ErrSignalStateNotFound and never as an empty value.
+type SignalStateStore interface {
+	// LoadSignalState returns the stored blob of one device.
+	LoadSignalState(ctx context.Context, account string, deviceID uint32) ([]byte, error)
+	// SaveSignalState atomically replaces the stored blob of one device.
+	SaveSignalState(ctx context.Context, account string, deviceID uint32, state []byte) error
+	// DeleteSignalState removes the stored blob of one device.
+	DeleteSignalState(ctx context.Context, account string, deviceID uint32) error
+}
+
+// SignalPreKeyCounterStore keeps the pre-key identifiers one device already
+// issued.
+//
+// A pre-key identifier must never be issued twice: a second record under an
+// identifier a peer already fetched replaces the private half of that
+// bundle, and the message the peer sealed with it can no longer be opened. An
+// implementation must satisfy the rules of [SignalStateStore] and must report
+// a missing value as ErrSignalStateNotFound.
+type SignalPreKeyCounterStore interface {
+	// LoadPreKeyCounter returns the last pre-key identifier this device
+	// issued.
+	LoadPreKeyCounter(ctx context.Context, account string, deviceID uint32) (uint32, error)
+	// SavePreKeyCounter atomically replaces the last pre-key identifier this
+	// device issued.
+	SavePreKeyCounter(ctx context.Context, account string, deviceID uint32, last uint32) error
+}
 
 // signalHandleError reports an unknown or already released Signal device
 // handle.
@@ -140,6 +191,14 @@ type SignalDevice interface {
 	// PreKeyBundleGenerate generates fresh pre-keys for the given ids, stores
 	// them in this device and returns the encoded version 1 bundle blob.
 	PreKeyBundleGenerate(nowMs int64, preKeyID, signedPreKeyID, kyberPreKeyID uint32) ([]byte, error)
+	// HasSession reports whether a usable session with the remote device
+	// already exists.
+	//
+	// The query reads session state only: it never initiates a session,
+	// never archives an existing one and never advances a ratchet, so a
+	// caller may ask before deciding whether a pre-key bundle is needed
+	// without consuming any key material.
+	HasSession(remoteAccount string, remoteDeviceID uint32) (bool, error)
 	// InitiateSession establishes a session with the remote device from its
 	// pre-key bundle blob.
 	InitiateSession(remoteAccount string, remoteDeviceID uint32, bundle []byte, nowMs int64) error
@@ -152,6 +211,23 @@ type SignalDevice interface {
 	// Close releases the device and drops its in-memory state. It is
 	// idempotent.
 	Close() error
+}
+
+// SignalStateDevice is a SignalDevice whose whole protocol state can be
+// written down and read back, so an application restart keeps the identity a
+// device already published, its sessions, its pre-key inventory and its
+// replay protection.
+//
+// A state blob contains the identity private key, every session secret and
+// every pre-key private record. The caller owns it, must place it in protected
+// storage and must never log it or send it anywhere.
+type SignalStateDevice interface {
+	SignalDevice
+	// ExportState encodes the whole protocol state into one blob.
+	//
+	// It is a pure read: no ratchet, session or pre-key state is consumed, so
+	// calling it twice produces the same bytes.
+	ExportState() ([]byte, error)
 }
 
 // validateSignalAccount rejects an empty or non-UTF-8 account id before any

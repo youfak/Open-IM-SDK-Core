@@ -146,6 +146,9 @@ func (m *Manager) Initialize(ctx context.Context, accountID string) (*Identity, 
 	if marker != nil {
 		return nil, fmt.Errorf("identity: account %s: %w", accountID, ErrRevoked)
 	}
+	if err := m.repairOrRefusePending(ctx, accountID); err != nil {
+		return nil, err
+	}
 
 	current, err := m.store.LoadCurrent(ctx, accountID)
 	switch {
@@ -269,6 +272,10 @@ func (m *Manager) Rotate(ctx context.Context, accountID string) (*Identity, erro
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if err := m.repairOrRefusePending(ctx, accountID); err != nil {
+		return nil, err
+	}
+
 	current, err := m.store.LoadCurrent(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -311,6 +318,10 @@ func (m *Manager) Revoke(ctx context.Context, accountID, reason string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if err := m.discardPending(ctx, accountID); err != nil {
+		return err
+	}
+
 	current, err := m.store.LoadCurrent(ctx, accountID)
 	if err != nil {
 		return err
@@ -351,6 +362,10 @@ func (m *Manager) Reset(ctx context.Context, accountID string) (*Identity, error
 	st := m.account(accountID)
 	st.mu.Lock()
 	defer st.mu.Unlock()
+
+	if err := m.discardPending(ctx, accountID); err != nil {
+		return nil, err
+	}
 
 	if st.identity != nil {
 		_ = st.identity.Close()

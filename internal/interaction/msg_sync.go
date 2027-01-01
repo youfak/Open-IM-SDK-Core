@@ -16,9 +16,11 @@ package interaction
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,11 @@ type MsgSyncer struct {
 	reinstalled            bool                  //true if the app was uninstalled and reinstalled
 	isSyncing              bool                  // indicates whether data is being synced
 	isSyncingLock          sync.Mutex            // lock for syncing state
+
+	// puller overrides the long-connection pull used by the sync loop. It stays
+	// nil in production; tests set it to model the server's range semantics
+	// without a websocket.
+	puller seqRangePuller
 }
 
 func (m *MsgSyncer) SetLoginUserID(loginUserID string) {
@@ -509,54 +516,20 @@ func (m *MsgSyncer) syncAndTriggerMsgs(ctx context.Context, seqMap map[string][2
 		log.ZDebug(ctx, "nothing to sync", "syncMsgNum", syncMsgNum)
 		return nil
 	}
-
-	log.ZDebug(ctx, "current sync seqMap", "seqMap", seqMap)
-	var (
-		tempSeqMap = make(map[string][2]int64, 50)
-		msgNum     = 0
-	)
-
-	for k, v := range seqMap {
-		oneConversationSyncNum := v[1] - v[0] + 1
-		tempSeqMap[k] = v
-		// For notification conversations, use oneConversationSyncNum directly
-		if IsNotification(k) {
-			msgNum += int(oneConversationSyncNum)
-		} else {
-			// For regular conversations, ensure msgNum is the minimum of oneConversationSyncNum and syncMsgNum
-			msgNum += int(min(oneConversationSyncNum, syncMsgNum))
-		}
-
-		// If accumulated msgNum reaches SplitPullMsgNum, trigger a batch pull
-		if msgNum >= SplitPullMsgNum {
-			resp, err := m.pullMsgBySeqRange(ctx, tempSeqMap, syncMsgNum)
-			if err != nil {
-				log.ZError(ctx, "syncMsgFromServer error", err, "tempSeqMap", tempSeqMap)
-				return err
-			}
-			_ = m.triggerConversation(ctx, resp.Msgs)
-			_ = m.triggerNotification(ctx, resp.NotificationMsgs)
-			for conversationID, seqs := range tempSeqMap {
-				m.syncedMaxSeqs[conversationID] = seqs[1]
-			}
-			// Reset tempSeqMap and msgNum to handle the next batch
-			tempSeqMap = make(map[string][2]int64, 50)
-			msgNum = 0
-		}
+	if syncMsgNum <= 0 {
+		syncMsgNum = 1
 	}
 
-	// Handle remaining messages to ensure all are synced
-	if len(tempSeqMap) > 0 {
-		resp, err := m.pullMsgBySeqRange(ctx, tempSeqMap, syncMsgNum)
+	log.ZDebug(ctx, "current sync seqMap", "seqMap", seqMap)
+	for _, batch := range planPullBatches(planPullChunks(seqMap, syncMsgNum)) {
+		resp, err := m.pullMsgBySeqChunks(ctx, batch, syncMsgNum)
 		if err != nil {
-			log.ZError(ctx, "syncMsgFromServer error", err, "tempSeqMap", tempSeqMap)
+			log.ZError(ctx, "syncMsgFromServer error", err, "chunks", batch)
 			return err
 		}
 		_ = m.triggerConversation(ctx, resp.Msgs)
 		_ = m.triggerNotification(ctx, resp.NotificationMsgs)
-		for conversationID, seqs := range tempSeqMap {
-			m.syncedMaxSeqs[conversationID] = seqs[1]
-		}
+		m.advanceSyncedSeqs(ctx, batch, resp)
 	}
 
 	return nil
@@ -564,59 +537,27 @@ func (m *MsgSyncer) syncAndTriggerMsgs(ctx context.Context, seqMap map[string][2
 
 // Fragment synchronization message, seq refresh after successful trigger
 func (m *MsgSyncer) syncAndTriggerReinstallMsgs(ctx context.Context, seqMap map[string][2]int64, syncMsgNum int64) error {
-	if len(seqMap) > 0 {
-		log.ZDebug(ctx, "current sync seqMap", "seqMap", seqMap)
-		var (
-			tempSeqMap = make(map[string][2]int64, 50)
-			msgNum     = 0
-			total      = len(seqMap)
-		)
-
-		for k, v := range seqMap {
-			oneConversationSyncNum := min(v[1]-v[0]+1, syncMsgNum)
-			tempSeqMap[k] = v
-			if oneConversationSyncNum > 0 {
-				// For regular conversations, ensure msgNum is the minimum of oneConversationSyncNum and syncMsgNum
-				msgNum += int(min(oneConversationSyncNum, syncMsgNum))
-			}
-
-			if msgNum >= SplitPullMsgNum {
-				resp, err := m.pullMsgBySeqRange(ctx, tempSeqMap, syncMsgNum)
-				if err != nil {
-					log.ZError(ctx, "syncMsgFromServer err", err, "tempSeqMap", tempSeqMap)
-					return err
-				}
-
-				m.checkMessagesAndGetLastMessage(ctx, resp.Msgs)
-				_ = m.triggerReinstallConversation(ctx, resp.Msgs, total)
-				_ = m.triggerNotification(ctx, resp.NotificationMsgs)
-
-				for conversationID, seqs := range tempSeqMap {
-					m.syncedMaxSeqs[conversationID] = seqs[1]
-				}
-
-				tempSeqMap = make(map[string][2]int64, 50)
-				msgNum = 0
-			}
-		}
-
-		if len(tempSeqMap) > 0 && msgNum > 0 {
-			resp, err := m.pullMsgBySeqRange(ctx, tempSeqMap, syncMsgNum)
-			if err != nil {
-				log.ZError(ctx, "syncMsgFromServer err", err, "seqMap", seqMap)
-				return err
-			}
-
-			m.checkMessagesAndGetLastMessage(ctx, resp.Msgs)
-			_ = m.triggerReinstallConversation(ctx, resp.Msgs, total)
-			_ = m.triggerNotification(ctx, resp.NotificationMsgs)
-
-			for conversationID, seqs := range tempSeqMap {
-				m.syncedMaxSeqs[conversationID] = seqs[1]
-			}
-		}
-	} else {
+	if len(seqMap) == 0 {
 		log.ZDebug(ctx, "noting conversation to sync", "syncMsgNum", syncMsgNum)
+		return nil
+	}
+	if syncMsgNum <= 0 {
+		syncMsgNum = 1
+	}
+
+	log.ZDebug(ctx, "current sync seqMap", "seqMap", seqMap)
+	total := len(seqMap)
+	for _, batch := range planPullBatches(planPullChunks(seqMap, syncMsgNum)) {
+		resp, err := m.pullMsgBySeqChunks(ctx, batch, syncMsgNum)
+		if err != nil {
+			log.ZError(ctx, "syncMsgFromServer err", err, "chunks", batch)
+			return err
+		}
+
+		m.checkMessagesAndGetLastMessage(ctx, resp.Msgs)
+		_ = m.triggerReinstallConversation(ctx, resp.Msgs, total)
+		_ = m.triggerNotification(ctx, resp.NotificationMsgs)
+		m.advanceSyncedSeqs(ctx, batch, resp)
 	}
 
 	return nil
@@ -665,20 +606,149 @@ func (m *MsgSyncer) splitSeqs(split int, seqsNeedSync []int64) (splitSeqs [][]in
 	return
 }
 
-func (m *MsgSyncer) pullMsgBySeqRange(ctx context.Context, seqMap map[string][2]int64, syncMsgNum int64) (resp *sdkws.PullMessageBySeqsResp, err error) {
-	log.ZDebug(ctx, "pullMsgBySeqRange", "seqMap", seqMap, "syncMsgNum", syncMsgNum)
+// pullChunk is one requested seq range. The server answers a range longer than
+// Num with only its newest Num seqs and still reports IsEnd, so a client that
+// asks for a longer range loses the earlier seqs for good. Every chunk is
+// therefore at most Num seqs long; notification conversations are the
+// exception, because the server ignores Num for them.
+type pullChunk struct {
+	conversationID string
+	begin          int64
+	end            int64
+}
+
+func (c pullChunk) size() int64 {
+	return c.end - c.begin + 1
+}
+
+// MarshalJSON keeps the sync logs readable: the fields are unexported, so the
+// default encoding would log an empty object. It exposes identifiers and seq
+// numbers only, never message content.
+func (c pullChunk) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ConversationID string `json:"conversationID"`
+		Begin          int64  `json:"begin"`
+		End            int64  `json:"end"`
+	}{
+		ConversationID: c.conversationID,
+		Begin:          c.begin,
+		End:            c.end,
+	})
+}
+
+// planPullChunks splits every conversation range into chunks of at most num
+// seqs, in a deterministic order.
+func planPullChunks(seqMap map[string][2]int64, num int64) []pullChunk {
+	if num <= 0 {
+		num = 1
+	}
+	conversationIDs := make([]string, 0, len(seqMap))
+	for conversationID := range seqMap {
+		conversationIDs = append(conversationIDs, conversationID)
+	}
+	sort.Strings(conversationIDs)
+
+	chunks := make([]pullChunk, 0, len(conversationIDs))
+	for _, conversationID := range conversationIDs {
+		seqs := seqMap[conversationID]
+		if seqs[1] < seqs[0] {
+			continue
+		}
+		if IsNotification(conversationID) {
+			chunks = append(chunks, pullChunk{conversationID: conversationID, begin: seqs[0], end: seqs[1]})
+			continue
+		}
+		for begin := seqs[0]; begin <= seqs[1]; begin += num {
+			end := begin + num - 1
+			if end > seqs[1] {
+				end = seqs[1]
+			}
+			chunks = append(chunks, pullChunk{conversationID: conversationID, begin: begin, end: end})
+		}
+	}
+	return chunks
+}
+
+// planPullBatches groups chunks into requests of at most SplitPullMsgNum seqs.
+// A conversation appears at most once per request: the response keeps one entry
+// per conversation, so two ranges of the same conversation in one request
+// would overwrite each other.
+func planPullBatches(chunks []pullChunk) [][]pullChunk {
+	var batches [][]pullChunk
+	var current []pullChunk
+	var currentSeqs int64
+	inCurrent := make(map[string]bool)
+	flush := func() {
+		if len(current) == 0 {
+			return
+		}
+		batches = append(batches, current)
+		current = nil
+		currentSeqs = 0
+		inCurrent = make(map[string]bool)
+	}
+	for _, chunk := range chunks {
+		if inCurrent[chunk.conversationID] || (len(current) > 0 && currentSeqs+chunk.size() > SplitPullMsgNum) {
+			flush()
+		}
+		current = append(current, chunk)
+		currentSeqs += chunk.size()
+		inCurrent[chunk.conversationID] = true
+	}
+	flush()
+	return batches
+}
+
+func (m *MsgSyncer) pullMsgBySeqChunks(ctx context.Context, chunks []pullChunk, num int64) (resp *sdkws.PullMessageBySeqsResp, err error) {
+	log.ZDebug(ctx, "pullMsgBySeqChunks", "chunks", chunks, "num", num)
 
 	req := sdkws.PullMessageBySeqsReq{UserID: m.loginUserID}
-	for conversationID, seqs := range seqMap {
+	for _, chunk := range chunks {
 		req.SeqRanges = append(req.SeqRanges, &sdkws.SeqRange{
-			ConversationID: conversationID,
-			Begin:          seqs[0],
-			End:            seqs[1],
-			Num:            syncMsgNum,
+			ConversationID: chunk.conversationID,
+			Begin:          chunk.begin,
+			End:            chunk.end,
+			Num:            num,
 		})
+	}
+	if m.puller != nil {
+		return m.puller.pullMessageBySeqs(ctx, &req)
 	}
 	resp = &sdkws.PullMessageBySeqsResp{}
 	if err := m.longConnMgr.SendReqWaitResp(ctx, &req, constant.PullMsgByRange, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// advanceSyncedSeqs moves the synced seq of every conversation in the batch to
+// the end of the range that was just pulled. A conversation the server left out
+// of the response (no visible message in the range) still advances, otherwise a
+// deleted range would stall the conversation forever; the gap is logged with
+// identifiers and seq numbers only.
+func (m *MsgSyncer) advanceSyncedSeqs(ctx context.Context, chunks []pullChunk, resp *sdkws.PullMessageBySeqsResp) {
+	for _, chunk := range chunks {
+		_, inMsgs := resp.Msgs[chunk.conversationID]
+		_, inNotifications := resp.NotificationMsgs[chunk.conversationID]
+		if !inMsgs && !inNotifications {
+			log.ZWarn(ctx, "pulled range returned no entry", nil, "conversationID", chunk.conversationID, "begin", chunk.begin, "end", chunk.end)
+		}
+		if chunk.end > m.syncedMaxSeqs[chunk.conversationID] {
+			m.syncedMaxSeqs[chunk.conversationID] = chunk.end
+		}
+	}
+}
+
+// seqRangePuller pulls messages by seq ranges. Production reaches the server
+// through the long connection; tests implement it to model the server's range
+// semantics without a websocket.
+type seqRangePuller interface {
+	pullMessageBySeqs(ctx context.Context, req *sdkws.PullMessageBySeqsReq) (*sdkws.PullMessageBySeqsResp, error)
+}
+
+func (c *LongConnMgr) pullMessageBySeqs(ctx context.Context, req *sdkws.PullMessageBySeqsReq) (*sdkws.PullMessageBySeqsResp, error) {
+	resp := &sdkws.PullMessageBySeqsResp{}
+	if err := c.SendReqWaitResp(ctx, req, constant.PullMsgByRange, resp); err != nil {
 		return nil, err
 	}
 	return resp, nil

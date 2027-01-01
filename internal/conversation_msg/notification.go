@@ -118,10 +118,22 @@ func (c *Conversation) doNotificationManager(c2v common.Cmd2Value) {
 	allMsg := c2v.Value.(sdk_struct.CmdNewMsgComeToConversation).Msgs
 
 	for conversationID, msgs := range allMsg {
-		log.ZDebug(ctx, "notification handling", "conversationID", conversationID, "msgs", msgs)
+		log.ZDebug(ctx, "notification handling", "conversationID", conversationID, "msgs", logValue(msgs))
 
-		// First, process all the notifications
+		// A destruction that could not be applied keeps every notification
+		// after it from being applied: the sequence of the notifications of a
+		// conversation decides which ones are delivered again, so a later batch
+		// must not carry the sequence over it.
+		blockedSeq, blocked := c.notificationBarrier(conversationID)
+
+		// First, process all the notifications. The sequence follows the last
+		// notification that was applied.
+		var lastApplied *sdkws.MsgData
 		for _, msg := range msgs.Msgs {
+			if blocked && msg.Seq > blockedSeq {
+				log.ZWarn(ctx, "notification after a destruction that was not applied", nil, "conversationID", conversationID, "seq", msg.Seq, "blockedSeq", blockedSeq)
+				break
+			}
 			if msg.ContentType > constant.FriendNotificationBegin && msg.ContentType < constant.FriendNotificationEnd {
 				c.relation.DoNotification(ctx, msg)
 			} else if msg.ContentType > constant.UserNotificationBegin && msg.ContentType < constant.UserNotificationEnd {
@@ -129,18 +141,35 @@ func (c *Conversation) doNotificationManager(c2v common.Cmd2Value) {
 			} else if msg.ContentType > constant.GroupNotificationBegin && msg.ContentType < constant.GroupNotificationEnd {
 				c.group.DoNotification(ctx, msg)
 			} else {
-				c.DoNotification(ctx, msg)
+				if err := c.doNotification(ctx, msg); err != nil {
+					log.ZWarn(ctx, "DoConversationNotification failed", err)
+					if destroysLocalMessages(msg.ContentType) {
+						// Every other device destroyed those messages. Skipping this
+						// notification would keep them, and the secrets of their
+						// attachments, on this device for good: the sequence stops
+						// before it and no later batch may carry the sequence over it,
+						// so it is delivered again.
+						if msg.Seq != 0 {
+							c.setNotificationBarrier(conversationID, msg.Seq)
+						}
+						break
+					}
+				}
+			}
+			lastApplied = msg
+			if blocked && msg.Seq == blockedSeq {
+				c.clearNotificationBarrier(conversationID)
+				blocked = false
 			}
 		}
 
 		// After all notifications are processed, update the sequence number
-		if len(msgs.Msgs) != 0 {
-			lastMsg := msgs.Msgs[len(msgs.Msgs)-1]
-			log.ZDebug(ctx, "SetNotificationSeq", "conversationID", conversationID, "seq", lastMsg.Seq)
-			if lastMsg.Seq != 0 {
-				if err := c.db.SetNotificationSeq(ctx, conversationID, lastMsg.Seq); err != nil {
+		if lastApplied != nil {
+			log.ZDebug(ctx, "SetNotificationSeq", "conversationID", conversationID, "seq", lastApplied.Seq)
+			if lastApplied.Seq != 0 {
+				if err := c.db.SetNotificationSeq(ctx, conversationID, lastApplied.Seq); err != nil {
 					// Log an error if setting the sequence number fails
-					log.ZError(ctx, "SetNotificationSeq err", err, "conversationID", conversationID, "lastMsg", lastMsg)
+					log.ZError(ctx, "SetNotificationSeq err", err, "conversationID", conversationID, "lastMsg", logWireMessage(lastApplied))
 				}
 			}
 		}
@@ -181,7 +210,7 @@ func (c *Conversation) doNotification(ctx context.Context, msg *sdkws.MsgData) e
 func (c *Conversation) getConversationLatestMsgClientID(latestMsg string) string {
 	msg := &sdk_struct.MsgStruct{}
 	if err := json.Unmarshal([]byte(latestMsg), msg); err != nil {
-		log.ZError(context.Background(), "getConversationLatestMsgClientID", err, "latestMsg", latestMsg)
+		log.ZError(context.Background(), "getConversationLatestMsgClientID", err, "latestMsgLength", len(latestMsg))
 	}
 	return msg.ClientMsgID
 }
@@ -192,7 +221,7 @@ func (c *Conversation) doUpdateConversation(c2v common.Cmd2Value) {
 	}
 	ctx := c2v.Ctx
 	node := c2v.Value.(common.UpdateConNode)
-	log.ZInfo(ctx, "doUpdateConversation", "node", node, "cmd", c2v.Cmd, "caller", c2v.Caller)
+	log.ZInfo(ctx, "doUpdateConversation", "node", logUpdateConNode(node), "cmd", c2v.Cmd, "caller", c2v.Caller)
 	switch node.Action {
 	case constant.AddConOrUpLatMsg:
 		var list []*model_struct.LocalConversation
@@ -208,12 +237,12 @@ func (c *Conversation) doUpdateConversation(c2v common.Cmd2Value) {
 					oc.LatestMsg = lc.LatestMsg
 					list = append(list, oc)
 					data := utils.StructToJsonString(list)
-					log.ZInfo(ctx, "OnConversationChanged", "data", data)
+					log.ZInfo(ctx, "OnConversationChanged", "dataLength", len(data))
 					c.ConversationListener().OnConversationChanged(data)
 				}
 			}
 		} else {
-			log.ZDebug(ctx, "new conversation", "lc", lc)
+			log.ZDebug(ctx, "new conversation", "lc", logValue(lc))
 			err4 := c.db.InsertConversation(ctx, &lc)
 			if err4 != nil {
 				log.ZWarn(ctx, "insert new conversation err", err4)
@@ -233,7 +262,7 @@ func (c *Conversation) doUpdateConversation(c2v common.Cmd2Value) {
 	case constant.UpdateConFaceUrlAndNickName:
 		var lc model_struct.LocalConversation
 		st := node.Args.(common.SourceIDAndSessionType)
-		log.ZInfo(ctx, "UpdateConFaceUrlAndNickName", "st", st)
+		log.ZInfo(ctx, "UpdateConFaceUrlAndNickName", "sourceID", st.SourceID, "sessionType", st.SessionType)
 		switch st.SessionType {
 		case constant.SingleChatType:
 			lc.UserID = st.SourceID
@@ -333,7 +362,7 @@ func (c *Conversation) doUpdateConversation(c2v common.Cmd2Value) {
 				}
 			}
 			data := utils.StructToJsonStringDefault(newCList)
-			log.ZInfo(ctx, "OnConversationChanged", "data", data)
+			log.ZInfo(ctx, "OnConversationChanged", "dataLength", len(data))
 			c.ConversationListener().OnConversationChanged(data)
 		}
 	case constant.NewCon:
@@ -343,7 +372,7 @@ func (c *Conversation) doUpdateConversation(c2v common.Cmd2Value) {
 			log.ZWarn(ctx, "getMultipleConversationModel err", err)
 		} else {
 			if cLists != nil {
-				log.ZDebug(ctx, "getMultipleConversationModel success", "cLists", cLists)
+				log.ZDebug(ctx, "getMultipleConversationModel success", "cLists", logValue(cLists))
 				c.ConversationListener().OnNewConversation(utils.StructToJsonString(cLists))
 			}
 		}
@@ -405,7 +434,7 @@ func (c *Conversation) doUpdateMessage(c2v common.Cmd2Value) {
 				log.ZError(ctx, "UpdateMsgSenderFaceURLAndSenderNickname err", err)
 			}
 		default:
-			log.ZError(ctx, "not support sessionType", nil, "args", args)
+			log.ZError(ctx, "not support sessionType", nil, "args", logValue(args))
 			return
 		}
 	}
@@ -481,7 +510,7 @@ func (c *Conversation) DoConversationChangedNotification(ctx context.Context, ms
 	//var notification sdkws.ConversationChangedNotification
 	tips := &sdkws.ConversationUpdateTips{}
 	if err := utils.UnmarshalNotificationElem(msg.Content, tips); err != nil {
-		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", msg)
+		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", logWireMessage(msg))
 		return err
 	}
 
@@ -499,7 +528,7 @@ func (c *Conversation) DoConversationIsPrivateChangedNotification(ctx context.Co
 
 	tips := &sdkws.ConversationSetPrivateTips{}
 	if err := utils.UnmarshalNotificationElem(msg.Content, tips); err != nil {
-		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", msg)
+		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", logWireMessage(msg))
 		return err
 	}
 
@@ -515,10 +544,25 @@ func (c *Conversation) doBusinessNotification(ctx context.Context, msg *sdkws.Ms
 	var n sdk_struct.NotificationElem
 	err := utils.JsonStringToStruct(string(msg.Content), &n)
 	if err != nil {
-		log.ZError(ctx, "unmarshal failed", err, "msg", msg)
+		log.ZError(ctx, "unmarshal failed", err, "msg", logWireMessage(msg))
 		return err
 
 	}
 	c.businessListener().OnRecvCustomBusinessMessage(n.Detail)
 	return nil
+}
+
+// destroysLocalMessages reports whether a notification removes or hides
+// messages of this device.
+//
+// Such a notification must never be skipped: the messages it names are gone
+// everywhere else, so a device that misses it keeps them, and keeps the
+// secrets of their attachments, for good.
+func destroysLocalMessages(contentType int32) bool {
+	switch contentType {
+	case constant.RevokeNotification, constant.ClearConversationNotification, constant.DeleteMsgsNotification:
+		return true
+	default:
+		return false
+	}
 }

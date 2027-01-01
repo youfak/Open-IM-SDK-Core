@@ -147,13 +147,13 @@ func (c *Conversation) getAsReadMsgMapAndList(ctx context.Context,
 	for _, msg := range msgs {
 		if !msg.IsRead && msg.SendID != c.loginUserID {
 			if msg.Seq == 0 {
-				log.ZWarn(ctx, "exception seq", errors.New("exception message "), "msg", msg)
+				log.ZWarn(ctx, "exception seq", errors.New("exception message "), "msg", logChatLog(msg))
 			} else {
 				asReadMsgIDs = append(asReadMsgIDs, msg.ClientMsgID)
 				seqs = append(seqs, msg.Seq)
 			}
 		} else {
-			log.ZWarn(ctx, "msg can't marked as read", nil, "msg", msg)
+			log.ZWarn(ctx, "msg can't marked as read", nil, "msg", logChatLog(msg))
 		}
 	}
 	return
@@ -205,7 +205,7 @@ func (c *Conversation) doUnreadCount(ctx context.Context, conversation *model_st
 		}
 		latestMsg := &sdk_struct.MsgStruct{}
 		if err := json.Unmarshal([]byte(conversation.LatestMsg), latestMsg); err != nil {
-			log.ZError(ctx, "Unmarshal err", err, "conversationID", conversation.ConversationID, "latestMsg", conversation.LatestMsg)
+			log.ZError(ctx, "Unmarshal err", err, "conversationID", conversation.ConversationID, "latestMsgLength", len(conversation.LatestMsg))
 			return err
 		}
 		if (!latestMsg.IsRead) && datautil.Contain(latestMsg.Seq, seqs...) {
@@ -228,10 +228,10 @@ func (c *Conversation) doReadDrawing(ctx context.Context, msg *sdkws.MsgData) er
 	tips := &sdkws.MarkAsReadTips{}
 	err := utils.UnmarshalNotificationElem(msg.Content, tips)
 	if err != nil {
-		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", msg)
+		log.ZWarn(ctx, "UnmarshalNotificationElem err", err, "msg", logWireMessage(msg))
 		return err
 	}
-	log.ZDebug(ctx, "do readDrawing", "tips", tips)
+	log.ZDebug(ctx, "do readDrawing", "tips", logMarkAsReadTips(tips))
 	conversation, err := c.db.GetConversation(ctx, tips.ConversationID)
 	if err != nil {
 		log.ZWarn(ctx, "GetConversation err", err, "conversationID", tips.ConversationID)
@@ -251,7 +251,7 @@ func (c *Conversation) doReadDrawing(ctx context.Context, msg *sdkws.MsgData) er
 		if conversation.ConversationType == constant.SingleChatType {
 			latestMsg := &sdk_struct.MsgStruct{}
 			if err := json.Unmarshal([]byte(conversation.LatestMsg), latestMsg); err != nil {
-				log.ZWarn(ctx, "Unmarshal err", err, "conversationID", tips.ConversationID, "latestMsg", conversation.LatestMsg)
+				log.ZWarn(ctx, "Unmarshal err", err, "conversationID", tips.ConversationID, "latestMsgLength", len(conversation.LatestMsg))
 				return err
 			}
 			var successMsgIDs []string
@@ -262,7 +262,7 @@ func (c *Conversation) doReadDrawing(ctx context.Context, msg *sdkws.MsgData) er
 				message.AttachedInfo = utils.StructToJsonString(attachInfo)
 				message.IsRead = true
 				if err = c.db.UpdateMessage(ctx, tips.ConversationID, message); err != nil {
-					log.ZWarn(ctx, "UpdateMessage err", err, "conversationID", tips.ConversationID, "message", message)
+					log.ZWarn(ctx, "UpdateMessage err", err, "conversationID", tips.ConversationID, "message", logChatLog(message))
 					return err
 				} else {
 					if latestMsg.ClientMsgID == message.ClientMsgID {

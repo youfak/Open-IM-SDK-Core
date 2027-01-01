@@ -71,7 +71,7 @@ func (m *MetaManager) apiPost(ctx context.Context, route string, req, resp any) 
 		return errs.ErrArgs.WrapMsg("sdk http.NewRequestWithContext failed " + err.Error())
 	}
 	start := time.Now()
-	log.ZDebug(ctx, "ApiRequest", "url", reqUrl, "body", string(reqBody))
+	log.ZDebug(ctx, "ApiRequest", "url", reqUrl, "bodyBytes", len(reqBody)) // never log the request body: it can carry credentials (DEC-81 B4)
 	request.ContentLength = int64(len(reqBody))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("operationID", operationID)
@@ -89,10 +89,10 @@ func (m *MetaManager) apiPost(ctx context.Context, route string, req, resp any) 
 		return errs.ErrArgs.WrapMsg("io.ReadAll(ApiResponse) failed " + err.Error())
 	}
 	log.ZDebug(ctx, "ApiResponse", "url", reqUrl, "status", response.Status,
-		"body", string(respBody), "time", time.Since(start).Milliseconds())
+		"bodyBytes", len(respBody), "time", time.Since(start).Milliseconds()) // never log the response body: it carries tokens (DEC-81 B4)
 	var baseApi network.ApiResponse
 	if err := json.Unmarshal(respBody, &baseApi); err != nil {
-		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("api %s json.Unmarshal(%q, %T) failed %s", m.apiAddr, string(respBody), &baseApi, err.Error()))
+		return sdkerrs.ErrSdkInternal.WrapMsg(fmt.Sprintf("api %s json.Unmarshal(%T) failed %s", m.apiAddr, &baseApi, err.Error())) // the raw body is not embedded: it carries tokens (DEC-81 B4)
 	}
 	if baseApi.ErrCode != 0 {
 		err := sdkerrs.New(baseApi.ErrCode, baseApi.ErrMsg, baseApi.ErrDlt)

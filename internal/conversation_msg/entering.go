@@ -133,7 +133,7 @@ func (e *typing) sendMsg(ctx context.Context, conversation *model_struct.LocalCo
 	//err = e.conv.LongConnMgr.SendReqWaitResp(ctx, &wsMsgData, constant.SendMsg, &sendMsgResp)
 	err = e.conv.sendMsg(ctx, &s, &wsMsgData, nil)
 	if err != nil {
-		log.ZError(ctx, "typing msg to server failed", err, "message", s)
+		log.ZError(ctx, "typing msg to server failed", err, "message", logMessageStruct(&s))
 		return err
 	}
 	return nil
@@ -156,7 +156,7 @@ func (e *typing) getStateKey(conversationID string, userID string, platformID in
 func (e *typing) onNewMsg(ctx context.Context, msg *sdkws.MsgData) {
 	var enteringElem sdk_struct.TypingElem
 	if err := json.Unmarshal(msg.Content, &enteringElem); err != nil {
-		log.ZError(ctx, "typing onNewMsg Unmarshal failed", err, "message", msg)
+		log.ZError(ctx, "typing onNewMsg Unmarshal failed", err, "message", logWireMessage(msg))
 		return
 	}
 	if msg.SendID == e.conv.loginUserID {

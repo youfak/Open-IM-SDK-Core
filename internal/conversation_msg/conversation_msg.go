@@ -73,11 +73,53 @@ type Conversation struct {
 
 	startTime time.Time
 
+	e2eeMu     sync.RWMutex
+	e2eePolicy E2EEPolicy
+
+	// controlSenderMu guards controlSender.
+	controlSenderMu sync.RWMutex
+	// controlSender replaces the transport of a control message. The zero value
+	// sends through the long connection.
+	controlSender func(ctx context.Context, ws *sdkws.MsgData) error
+
+	// groupBlockMu guards groupSendBlocks.
+	groupBlockMu sync.Mutex
+	// groupSendBlocks counts, per conversation, the membership changes whose
+	// control messages were not delivered yet.
+	groupSendBlocks map[string]int
+
+	// changeStoreMu guards groupChangeStore.
+	changeStoreMu sync.RWMutex
+	// groupChangeStore keeps the undelivered changes of the members of a group
+	// across a logout, a new login and a restart.
+	groupChangeStore GroupChangeStore
+
+	// pendingMu guards pendingBlocks.
+	pendingMu sync.Mutex
+	// pendingBlocks holds, per conversation, the block of the undelivered change
+	// of its group.
+	pendingBlocks map[string]*GroupSendBlock
+		// outboundAttachments holds the attachment secrets of outgoing messages
+	// that have not been sealed yet.
+	outboundAttachments outboundAttachmentSecrets
+
+	// attachmentSecretMu guards attachmentSecretStore.
+	attachmentSecretMu sync.RWMutex
+	// attachmentSecretStore keeps the attachment secrets that travelled inside
+	// an encrypted body, in the protected storage of this device.
+	attachmentSecretStore AttachmentSecretStore
+
 	typing *typing
 
 	sender        *messageSender
 	senderOnce    sync.Once
 	streamHandler *streamHandler
+
+	// notificationBarrierMu guards notificationBarriers.
+	notificationBarrierMu sync.Mutex
+	// notificationBarriers holds, per conversation, the sequence of a
+	// destructive notification that could not be applied.
+	notificationBarriers map[string]int64
 }
 
 func (c *Conversation) ConversationEventQueue() chan common.Cmd2Value {
@@ -252,7 +294,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 	for conversationID, msgs := range allMsg {
 		conversationIDs = append(conversationIDs, conversationID)
 
-		log.ZDebug(ctx, "parse message in one conversation", "conversationID", conversationID, "message length", len(msgs.Msgs), "data", msgs.Msgs)
+		log.ZDebug(ctx, "parse message in one conversation", "conversationID", conversationID, "message length", len(msgs.Msgs), "data", logWireMessages(msgs.Msgs))
 
 		clientIDs := make([]string, 0, len(msgs.Msgs))
 		for _, msg := range msgs.Msgs {
@@ -271,7 +313,12 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 		var updateMessage []*model_struct.LocalChatLog
 
 		for _, v := range msgs.Msgs {
-			log.ZDebug(ctx, "parse message ", "conversationID", conversationID, "msg", v)
+			in := c.openInbound(ctx, conversationID, v)
+			if in.Skip {
+				logInboundSkip(ctx, conversationID, v, in)
+				continue
+			}
+			log.ZDebug(ctx, "parse message ", "conversationID", conversationID, "msg", logWireMessage(v))
 			isHistory = utils.GetSwitchFromOptions(v.Options, constant.IsHistory)
 
 			isUnreadCount = utils.GetSwitchFromOptions(v.Options, constant.IsUnreadCount)
@@ -298,7 +345,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 			//De-analyze data
 			err := converter.PopulateMsgStructByContentType(msg)
 			if err != nil {
-				log.ZError(ctx, "Parsing data error:", err, "type: ", msg.ContentType, "msg", msg)
+				log.ZError(ctx, "Parsing data error:", err, "type: ", msg.ContentType, "msg", logMessageStruct(msg))
 				continue
 			}
 
@@ -306,7 +353,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 				msg.AttachedInfoElem.IsPrivateChat = true
 			}
 			if conversationID == "" {
-				log.ZError(ctx, "conversationID is empty", errors.New("conversationID is empty"), "msg", msg)
+				log.ZError(ctx, "conversationID is empty", errors.New("conversationID is empty"), "msg", logMessageStruct(msg))
 				continue
 			}
 			if !isHistory {
@@ -314,12 +361,12 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 				newMessages = append(newMessages, msg)
 
 			}
-			log.ZDebug(ctx, "decode message", "msg", msg)
+			log.ZDebug(ctx, "decode message", "msg", logMessageStruct(msg))
 			if v.SendID == c.loginUserID { //seq
 				// Messages sent by myself  //if  sent through  this terminal
 				existingMsg, ok := clientMsgMap[msg.ClientMsgID]
 				if ok {
-					log.ZInfo(ctx, "have message", "msg", msg)
+					log.ZInfo(ctx, "have message", "msg", logMessageStruct(msg))
 					if existingMsg.Seq == 0 {
 						if !isConversationUpdate {
 							msg.Status = constant.MsgStatusFiltered
@@ -332,7 +379,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 						exceptionMsg = append(exceptionMsg, dbMessage)
 					}
 				} else {
-					log.ZInfo(ctx, "sync message", "msg", msg)
+					log.ZInfo(ctx, "sync message", "msg", logMessageStruct(msg))
 					lc := model_struct.LocalConversation{
 						ConversationType:  v.SessionType,
 						LatestMsg:         utils.StructToJsonString(msg),
@@ -347,7 +394,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 					}
 					if isConversationUpdate {
 						if isSenderConversationUpdate {
-							log.ZDebug(ctx, "updateConversation msg", "message", v, "conversation", lc)
+							log.ZDebug(ctx, "updateConversation msg", "message", logWireMessage(v), "conversationID", lc.ConversationID)
 							c.updateConversation(&lc, conversationSet)
 						}
 						newMessages = append(newMessages, msg)
@@ -423,10 +470,10 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 		}
 		return e.ConversationID
 	})
-	log.ZDebug(ctx, "listToMap: ", "local conversation", list, "generated c map", conversationSet)
+	log.ZDebug(ctx, "listToMap: ", "local conversation", logValue(list), "generated c map", logValue(conversationSet))
 
 	c.diff(ctx, m, conversationSet, conversationChangedSet, newConversationSet)
-	log.ZInfo(ctx, "trigger map is :", "newConversations", newConversationSet, "changedConversations", conversationChangedSet)
+	log.ZInfo(ctx, "trigger map is :", "newConversations", logValue(newConversationSet), "changedConversations", logValue(conversationChangedSet))
 
 	//seq sync message update
 	if err := c.batchUpdateMessageList(ctx, updateMsg); err != nil {
@@ -495,7 +542,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 	}
 	//Exception message storage
 	for _, v := range exceptionMsg {
-		log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", *v)
+		log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", logChatLog(v))
 	}
 
 	log.ZDebug(ctx, "insert msg", "duration", fmt.Sprintf("%dms", time.Since(b)), "len", len(allMsg))
@@ -538,7 +585,12 @@ func (c *Conversation) doMsgSyncByReinstalled(c2v common.Cmd2Value) {
 		}
 		for _, v := range msgs.Msgs {
 
-			log.ZDebug(ctx, "parse message ", "conversationID", conversationID, "msg", v)
+			in := c.openInbound(ctx, conversationID, v)
+			if in.Skip {
+				logInboundSkip(ctx, conversationID, v, in)
+				continue
+			}
+			log.ZDebug(ctx, "parse message ", "conversationID", conversationID, "msg", logWireMessage(v))
 			msg := converter.MsgDataToMsgStruct(v)
 
 			//When the message has been marked and deleted by the cloud, it is directly inserted locally without any conversation and message update.
@@ -553,19 +605,19 @@ func (c *Conversation) doMsgSyncByReinstalled(c2v common.Cmd2Value) {
 
 			err := msgHandleByContentType(msg)
 			if err != nil {
-				log.ZError(ctx, "Parsing data error:", err, "type: ", msg.ContentType, "msg", msg)
+				log.ZError(ctx, "Parsing data error:", err, "type: ", msg.ContentType, "msg", logMessageStruct(msg))
 				continue
 			}
 
 			if conversationID == "" {
-				log.ZError(ctx, "conversationID is empty", errors.New("conversationID is empty"), "msg", msg)
+				log.ZError(ctx, "conversationID is empty", errors.New("conversationID is empty"), "msg", logMessageStruct(msg))
 				continue
 			}
 
-			log.ZDebug(ctx, "decode message", "msg", msg)
+			log.ZDebug(ctx, "decode message", "msg", logMessageStruct(msg))
 			if v.SendID == c.loginUserID {
 				// Messages sent by myself  //if  sent through  this terminal
-				log.ZInfo(ctx, "sync message in reinstalled", "msg", msg)
+				log.ZInfo(ctx, "sync message in reinstalled", "msg", logMessageStruct(msg))
 
 				latestMsg = msg
 
@@ -603,7 +655,7 @@ func (c *Conversation) doMsgSyncByReinstalled(c2v common.Cmd2Value) {
 	c.ConversationListener().OnSyncServerProgress((c.msgOffset*(100-InitSyncProgress))/total + InitSyncProgress)
 	//Exception message storage
 	for _, v := range exceptionMsg {
-		log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", *v)
+		log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", logChatLog(v))
 	}
 }
 
@@ -640,7 +692,7 @@ func (c *Conversation) diff(ctx context.Context, local, generated, cc, nc map[st
 		}
 	}
 	if err := c.batchAddFaceURLAndName(ctx, newConversations...); err != nil {
-		log.ZError(ctx, "batchAddFaceURLAndName err", err, "conversations", newConversations)
+		log.ZError(ctx, "batchAddFaceURLAndName err", err, "conversations", logValue(newConversations))
 	} else {
 		for _, v := range newConversations {
 			nc[v.ConversationID] = v
@@ -679,7 +731,7 @@ func (c *Conversation) batchUpdateMessageList(ctx context.Context, updateMsg map
 		latestMsg := &sdk_struct.MsgStruct{}
 		if err := json.Unmarshal([]byte(conversation.LatestMsg), latestMsg); err != nil {
 			log.ZError(ctx, "Unmarshal err", err, "conversationID",
-				conversationID, "latestMsg", conversation.LatestMsg, "messages", messages)
+				conversationID, "latestMsgLength", len(conversation.LatestMsg), "messages", logValue(messages))
 			continue
 		}
 		for _, v := range messages {
@@ -722,11 +774,11 @@ func (c *Conversation) batchInsertMessageList(ctx context.Context, insertMsg map
 		}
 		err := c.db.BatchInsertMessageList(ctx, conversationID, messages)
 		if err != nil {
-			log.ZError(ctx, "BatchInsertMessageList detail err:", err, "conversationID", conversationID, "messages", messages)
+			log.ZError(ctx, "BatchInsertMessageList detail err:", err, "conversationID", conversationID, "messages", logValue(messages))
 			for _, v := range messages {
 				e := c.db.InsertMessage(ctx, conversationID, v)
 				if e != nil {
-					log.ZError(ctx, "InsertMessage err", err, "conversationID", conversationID, "message", v)
+					log.ZError(ctx, "InsertMessage err", err, "conversationID", conversationID, "message", logValue(v))
 				}
 			}
 		}

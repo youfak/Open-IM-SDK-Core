@@ -123,7 +123,7 @@ func (c *Conversation) SyncAllConversationHashReadSeqs(ctx context.Context) erro
 		log.ZDebug(ctx, "BatchInsertConversationList completed", "duration", time.Since(stepStartTime).Seconds())
 	}
 
-	log.ZDebug(ctx, "update conversations", "conversations", conversationChangedIDs)
+	log.ZDebug(ctx, "update conversations", "conversationIDs", conversationChangedIDs)
 	if len(conversationChangedIDs) > 0 {
 		stepStartTime = time.Now()
 		common.DispatchUpdateConversation(ctx, common.UpdateConNode{Action: constant.ConChange, Args: conversationChangedIDs}, c.ConversationEventQueue())

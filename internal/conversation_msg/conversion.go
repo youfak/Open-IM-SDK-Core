@@ -124,7 +124,7 @@ func LocalChatLogToMsgStruct(local *model_struct.LocalChatLog) *sdk_struct.MsgSt
 	}
 
 	if err := PopulateMsgStructByContentType(msg); err != nil {
-		log.ZWarn(context.Background(), "Parsing data error", err, "messageContent", msg.Content)
+		log.ZWarn(context.Background(), "Parsing data error", err, "msg", logMessageStruct(msg))
 	}
 
 	switch local.SessionType {
@@ -208,7 +208,7 @@ func PopulateMsgStructByContentType(msg *sdk_struct.MsgStruct) (err error) {
 	var attachedInfo sdk_struct.AttachedInfoElem
 	if msg.AttachedInfo != "" {
 		if err := utils.JsonStringToStruct(msg.AttachedInfo, &attachedInfo); err != nil {
-			log.ZWarn(context.Background(), "JsonStringToStruct error", err, "localMessage.AttachedInfo", msg.AttachedInfo)
+			log.ZWarn(context.Background(), "JsonStringToStruct error", err, "msg", logMessageStruct(msg), "attachedInfoLength", len(msg.AttachedInfo))
 		}
 	}
 	msg.AttachedInfoElem = &attachedInfo

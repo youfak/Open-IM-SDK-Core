@@ -38,9 +38,13 @@ import (
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/ccontext"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/common"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/crypto"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/deviceenroll"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eemls"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eesignal"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/sdkerrs"
 	"github.com/openimsdk/openim-sdk-core/v3/sdk_struct"
 	"github.com/openimsdk/protocol/push"
@@ -95,6 +99,10 @@ func (u *UserContext) initResources() {
 	u.conversation = conv.NewConversation(u.longConnMgr, u.msgSyncerCh, u.conversationEventQueue,
 		u.relation, u.group, u.user, u.file)
 	u.setListener(ctx)
+	// A client never sends in the clear. There is no policy to confirm before
+	// an account is enrolled, so the message path refuses until encryption is
+	// enabled for this account and device.
+	u.refuseE2EE(ErrE2EENotRestored)
 }
 
 // CheckResourceLoad checks the SDK is resource load status.
@@ -135,6 +143,32 @@ type UserContext struct {
 	loginUserID string
 
 	justOnceFlag bool
+
+	// deviceMu guards the device enrollment of the logged-in account.
+	deviceMu        sync.Mutex
+	deviceSession   *deviceenroll.Session
+	deviceEnrollErr error
+
+	// signalMu guards the Signal engine of the logged-in account.
+	signalMu       sync.Mutex
+	signalEngine   *e2eesignal.Engine
+	signalProvider crypto.ProviderV2
+	// signalSuite is the cipher suite the installed engine serves.
+	signalSuite string
+	// signalRenewalStop ends the renewal of the directory entry of this
+	// device; it is nil when no renewal runs.
+	signalRenewalStop chan struct{}
+
+	// mlsMu guards the MLS engine of the logged-in account.
+	mlsMu     sync.Mutex
+	mlsEngine *e2eemls.Engine
+	// mlsDevice is the protocol device the MLS engine persists. It is closed
+	// with the engine.
+	mlsDevice crypto.MLSStateDevice
+
+	// e2eeMu guards the observed end-to-end encryption state of this session.
+	e2eeMu     sync.Mutex
+	e2eeStatus E2EEStatus
 
 	w           sync.Mutex
 	loginStatus int
@@ -372,7 +406,7 @@ func (u *UserContext) login(ctx context.Context, userID, token string) error {
 		return sdkerrs.ErrLoginRepeat
 	}
 	u.setLoginStatus(Logging)
-	log.ZDebug(ctx, "login start... ", "userID", userID, "token", token)
+	log.ZDebug(ctx, "login start... ", "userID", userID) // never log the login token (DEC-81 B4)
 	t1 := time.Now()
 
 	u.info.UserID = userID
@@ -381,6 +415,8 @@ func (u *UserContext) login(ctx context.Context, userID, token string) error {
 	if err := u.initialize(ctx, userID); err != nil {
 		return err
 	}
+
+	u.prepareDeviceSession(ctx, userID)
 
 	u.run(ctx)
 	u.setLoginStatus(Logged)
@@ -494,6 +530,8 @@ func (u *UserContext) logout(ctx context.Context, isTokenValid bool) error {
 	if err != nil {
 		log.ZWarn(ctx, "TriggerCmdLogout db recycle resources failed...", err)
 	}
+	u.closeSignalEngine(ctx)
+	u.closeDeviceSession(ctx)
 	// user object must be rest  when user logout
 	u.initResources()
 	log.ZDebug(ctx, "TriggerCmdLogout client success...",

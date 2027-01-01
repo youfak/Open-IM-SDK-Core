@@ -103,6 +103,7 @@ func namespace(accountID string) string {
 }
 
 func currentKey(accountID string) string { return namespace(accountID) + ".current" }
+func pendingKey(accountID string) string { return namespace(accountID) + ".pending" }
 func retiredKey(accountID string) string { return namespace(accountID) + ".retired" }
 func revokedKey(accountID string) string { return namespace(accountID) + ".revoked" }
 func trustKey(accountID string) string   { return namespace(accountID) + ".trust" }
@@ -183,6 +184,41 @@ func (k *KeyStore) StoreCurrent(ctx context.Context, accountID string, stored st
 			ErrInvalidRecord, len(stored.Seed))
 	}
 	return storeJSON(ctx, k, currentKey(accountID), stored)
+}
+
+// LoadPending returns the pending rotation of accountID, seed included.
+//
+// The caller owns the returned seed and must wipe it with crypto.Wipe.
+func (k *KeyStore) LoadPending(ctx context.Context, accountID string) (storedIdentity, error) {
+	var stored storedIdentity
+	if err := loadJSON(ctx, k, pendingKey(accountID), &stored); err != nil {
+		return storedIdentity{}, err
+	}
+	if err := stored.Record.validate(accountID); err != nil {
+		return storedIdentity{}, err
+	}
+	if len(stored.Seed) != crypto.Ed25519SeedLen {
+		return storedIdentity{}, fmt.Errorf("identity: pending record: %w: seed length %d",
+			ErrStorageCorrupted, len(stored.Seed))
+	}
+	return stored, nil
+}
+
+// StorePending atomically replaces the pending rotation of accountID.
+func (k *KeyStore) StorePending(ctx context.Context, accountID string, stored storedIdentity) error {
+	if err := stored.Record.validate(accountID); err != nil {
+		return err
+	}
+	if len(stored.Seed) != crypto.Ed25519SeedLen {
+		return fmt.Errorf("identity: pending record: %w: seed length %d",
+			ErrInvalidRecord, len(stored.Seed))
+	}
+	return storeJSON(ctx, k, pendingKey(accountID), stored)
+}
+
+// DeletePending removes the pending rotation of accountID.
+func (k *KeyStore) DeletePending(ctx context.Context, accountID string) error {
+	return k.remove(ctx, pendingKey(accountID))
 }
 
 // DeleteCurrent removes the current identity of accountID.

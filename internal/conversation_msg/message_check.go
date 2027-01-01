@@ -220,7 +220,7 @@ func (c *Conversation) fetchAndMergeMissingMessages(ctx context.Context, convers
 	} else {
 		getSeqMessageReq.Order = sdkws.PullOrder_PullOrderDesc
 	}
-	log.ZDebug(ctx, "conversation pull message,  ", "req", getSeqMessageReq)
+	log.ZDebug(ctx, "conversation pull message,  ", "req", logPullRequest(&getSeqMessageReq))
 	if startTime == 0 && !c.LongConnMgr.IsConnected() {
 		return
 	}
@@ -229,10 +229,10 @@ func (c *Conversation) fetchAndMergeMissingMessages(ctx context.Context, convers
 		errHandle(seqList, list, err, messageListCallback)
 		log.ZWarn(ctx, "pull SendReqWaitResp failed", err, "req")
 	} else {
-		log.ZDebug(ctx, "syncMsgFromServerSplit pull msg", "resp", getSeqMessageResp)
+		log.ZDebug(ctx, "syncMsgFromServerSplit pull msg", "resp", logPullResponse(&getSeqMessageResp))
 		if getSeqMessageResp.Msgs == nil {
 			log.ZWarn(ctx, "syncMsgFromServerSplit pull msg is null", errors.New("pull message is null"),
-				"req", getSeqMessageResp.String())
+				"resp", logPullResponse(&getSeqMessageResp))
 			return
 		}
 		if v, ok := getSeqMessageResp.Msgs[conversationID]; ok {
@@ -384,7 +384,7 @@ func (c *Conversation) handleExceptionMessages(ctx context.Context, existingMess
 		} else {
 			// For messages that don't fall under known exceptional cases, log as normal
 			prefix = "[UNKNOWN]"
-			log.ZWarn(ctx, "Message is normal, no need to handle", nil, "message", message)
+			log.ZWarn(ctx, "Message is normal, no need to handle", nil, "message", logValue(message))
 		}
 	} else {
 		// Case: The message has a duplicate ClientMsgID
@@ -435,7 +435,12 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 		processedMsgIDs := make(map[string]*model_struct.LocalChatLog, len(msgs.Msgs))
 		localMessagesMap := datautil.SliceToMap(localMessages, func(msg *model_struct.LocalChatLog) string { return msg.ClientMsgID })
 		for _, v := range msgs.Msgs {
-			log.ZDebug(ctx, "msg detail", "msg", v, "conversationID", conversationID)
+			in := c.openInbound(ctx, conversationID, v)
+			if in.Skip {
+				logInboundSkip(ctx, conversationID, v, in)
+				continue
+			}
+			log.ZDebug(ctx, "msg detail", "msg", logWireMessage(v), "conversationID", conversationID)
 			//When the message has been marked and deleted by the cloud, it is directly inserted locally
 			//without any conversation and message update.
 			msg := MsgDataToLocalChatLog(v)
@@ -457,7 +462,7 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 			if v.SendID == c.loginUserID { //seq
 				// Messages sent by myself  //if  sent through  this terminal
 				if exists {
-					log.ZDebug(ctx, "have message", "msg", msg)
+					log.ZDebug(ctx, "have message", "msg", logChatLog(msg))
 					if existingMsg.Seq == 0 {
 						//If the message sent by the user hasn't synchronized the seq to the local storage in time,
 						//during the next sync, there will be local messages with seq as 0. These messages need to be updated with the correct seq and deduplicated.
@@ -472,7 +477,7 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 						insertMessage = append(insertMessage, msg)
 					}
 				} else { //      send through  other terminal
-					log.ZDebug(ctx, "sync message", "msg", msg)
+					log.ZDebug(ctx, "sync message", "msg", logChatLog(msg))
 					selfInsertMessage = append(selfInsertMessage, msg)
 				}
 			} else { //Sent by others
@@ -494,7 +499,8 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 		insertMsg[conversationID] = append(insertMessage, c.faceURLAndNicknameHandle(ctx, selfInsertMessage, othersInsertMessage, conversationID)...)
 		updateMsg[conversationID] = updateMessage
 		log.ZDebug(ctx, "faceURLAndNicknameHandle, ", "cost time", time.Since(timeNow).Milliseconds(),
-			"updateMsg", updateMessage, "insertMsg", insertMessage, "selfInsertMessage", selfInsertMessage, "othersInsertMessage", othersInsertMessage)
+			"updateMsg", logChatLogs(updateMessage), "insertMsg", logChatLogs(insertMessage),
+			"selfInsertMessage", logChatLogs(selfInsertMessage), "othersInsertMessage", logChatLogs(othersInsertMessage))
 
 		//update message
 		if err6 := c.batchUpdateMessageList(ctx, updateMsg); err6 != nil {
@@ -522,7 +528,7 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 
 		//Exception message storage
 		for _, v := range exceptionMsg {
-			log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", *v)
+			log.ZWarn(ctx, "exceptionMsg show: ", nil, "msg", logChatLog(v))
 		}
 
 	}

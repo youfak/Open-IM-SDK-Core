@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -446,7 +447,11 @@ func (u *UploadInfo) buildRequest(i int) (*url.URL, http.Header, error) {
 	}
 	urlval, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, nil, err
+		// url.Parse reports the whole raw url inside *url.Error, and a part url
+		// carries the object storage signature, so the error must be redacted
+		// before it reaches the log, the caller or the platform callback
+		// (DEC-81 B4).
+		return nil, nil, redactSignedURLError("parse signed part upload url", err)
 	}
 	if len(sign.Query)+len(part.Query) > 0 {
 		query := urlval.Query()
@@ -590,32 +595,86 @@ func (f *File) getUpload(ctx context.Context, req *third.InitiateMultipartUpload
 	}, nil
 }
 
+// signedURLError reports a failed part upload without ever carrying the request
+// URL. A part upload URL carries the object storage signature, and net/http
+// embeds the whole URL in *url.Error, so the raw error must never be returned
+// to the log, to the caller or to the platform callback (DEC-81 B4).
+type signedURLError struct {
+	op    string
+	cause error
+}
+
+func (e *signedURLError) Error() string {
+	if e.cause == nil {
+		return e.op + " failed"
+	}
+	return e.op + " failed: " + redactURLsInText(e.cause.Error())
+}
+
+func (e *signedURLError) Unwrap() error { return e.cause }
+
+var (
+	urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"'<>]+`)
+	// A url embedded in free text can be cut short by an unencoded space or can
+	// lack a scheme, so the signature bearing query parameters are scrubbed on
+	// their own as well.
+	signedParamInText = regexp.MustCompile(`(?i)[?&][a-z0-9_.\-]*(?:signature|credential|security[-_]?token|token|secret|key)[a-z0-9_.\-]*=[^\s"'<>&]*`)
+)
+
+func redactURLsInText(s string) string {
+	s = urlInText.ReplaceAllString(s, "<signed-url-redacted>")
+	return signedParamInText.ReplaceAllString(s, "<signed-param-redacted>")
+}
+
+// redactSignedURLError drops the *url.Error wrapper that net/http adds so the
+// signed URL never reaches the error text, the log or the platform callback.
+func redactSignedURLError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	cause := err
+	// net/http and net/url wrap the failing url in *url.Error; every layer that
+	// carries a url is dropped so that no link of the unwrap chain can expose it.
+	for i := 0; i < 8; i++ {
+		var urlErr *url.Error
+		if !errors.As(cause, &urlErr) || urlErr == nil {
+			break
+		}
+		if urlErr.Err == nil || urlErr.Err == cause {
+			// A *url.Error without an inner cause still carries the url itself.
+			cause = errors.New("underlying error unavailable")
+			break
+		}
+		cause = urlErr.Err
+	}
+	return &signedURLError{op: op, cause: cause}
+}
 func (f *File) doPut(ctx context.Context, client *http.Client, url *url.URL, header http.Header, reader io.Reader, size int64) error {
 	rawURL := url.String()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, reader)
 	if err != nil {
-		return err
+		return redactSignedURLError("build signed part upload request", err)
 	}
 	for key := range header {
 		req.Header[key] = header[key]
 	}
 	req.ContentLength = size
-	log.ZDebug(ctx, "do put req", "url", rawURL, "contentLength", size, "header", req.Header)
+	log.ZDebug(ctx, "do put req", "contentLength", size) // never log the signed url or the signed headers: they carry the upload signature (DEC-81 B4)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redactSignedURLError("signed part upload request", err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	log.ZDebug(ctx, "do put resp status", "url", rawURL, "status", resp.Status, "contentLength", resp.ContentLength, "header", resp.Header)
+	log.ZDebug(ctx, "do put resp status", "status", resp.Status, "contentLength", resp.ContentLength) // never log the signed url or the response headers (DEC-81 B4)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return redactSignedURLError("read signed part upload response", err)
 	}
-	log.ZDebug(ctx, "do put resp body", "url", rawURL, "body", string(body))
+	log.ZDebug(ctx, "do put resp body", "bodyBytes", len(body)) // never log the signed url or the response body (DEC-81 B4)
 	if resp.StatusCode/200 != 1 {
-		return fmt.Errorf("PUT %s failed, status code %d, body %s", rawURL, resp.StatusCode, string(body))
+		return fmt.Errorf("PUT failed, status code %d, bodyBytes %d", resp.StatusCode, len(body)) // the raw url and body are not embedded: the url carries a signature (DEC-81 B4)
 	}
 	return nil
 }

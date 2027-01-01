@@ -66,7 +66,7 @@ func (c *Conversation) handlerStreamTimeout(ctx context.Context, msgs []*sdk_str
 		}
 		streamElem := msg.StreamElem
 		if streamElem == nil {
-			log.ZError(ctx, "handler stream message elem is nil", nil, "msg", msg)
+			log.ZError(ctx, "handler stream message elem is nil", nil, "msg", logMessageStruct(msg))
 			continue
 		}
 		if streamElem.End {
@@ -155,7 +155,7 @@ func (x *streamHandler) getMsg(ctx context.Context, conversationID, clientMsgID 
 	}
 	var streamElem sdk_struct.StreamElem
 	if err := json.Unmarshal([]byte(dbMsg.Content), &streamElem); err != nil {
-		log.ZError(ctx, "unmarshal stream msg tips failed", err, "msg", dbMsg)
+		log.ZError(ctx, "unmarshal stream msg tips failed", err, "msg", logChatLog(dbMsg))
 	}
 	sp := &streamPacket{
 		LocalMsg: dbMsg,
@@ -171,7 +171,7 @@ func (x *streamHandler) doStreamMsgNotification(ctx context.Context, msg *sdkws.
 	if err != nil {
 		return err
 	}
-	log.ZDebug(ctx, "=====> do streamMsgNotification", "tips", tips)
+	log.ZDebug(ctx, "=====> do streamMsgNotification", "tips", logStreamTips(tips))
 	return x.doTips(ctx, tips, false)
 }
 
@@ -208,7 +208,7 @@ func (x *streamHandler) doTips(ctx context.Context, tips *sdkws.StreamMsgTips, i
 		return err
 	}
 	if sp.Packet.End {
-		log.ZDebug(ctx, "stream msg tips end", "tips", tips)
+		log.ZDebug(ctx, "stream msg tips end", "tips", logStreamTips(tips))
 		return nil
 	}
 	if isApiSync {
@@ -218,7 +218,7 @@ func (x *streamHandler) doTips(ctx context.Context, tips *sdkws.StreamMsgTips, i
 		for i := range tips.Packets {
 			sp.Cache[int(tips.StartIndex)+i] = tips.Packets[i]
 		}
-		log.ZWarn(ctx, "db stream msg packets is not enough", nil, "streamElem", sp.Packet, "tips", tips)
+		log.ZWarn(ctx, "db stream msg packets is not enough", nil, "streamElem", logStreamElem(sp.Packet), "tips", logStreamTips(tips))
 		if !sp.Syncing {
 			sp.Syncing = true
 			x.asyncStreamMsg(ctx, tips.ConversationID, tips.ClientMsgID, sp.LocalMsg.Seq)

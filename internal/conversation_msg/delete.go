@@ -61,6 +61,12 @@ func (c *Conversation) clearConversationAndDeleteAllMsg(ctx context.Context, con
 	if err != nil {
 		return err
 	}
+	// The secrets of the attachments of every message of this conversation go
+	// first: a conversation that is cleared must not leave the material that
+	// opens its attachments behind.
+	if err := c.removeConversationAttachmentSecrets(ctx, conversationID); err != nil {
+		return err
+	}
 	if markDelete {
 		err = c.db.MarkDeleteConversationAllMessages(ctx, conversationID)
 	} else {
@@ -99,7 +105,7 @@ func (c *Conversation) deleteAllMsgFromLocal(ctx context.Context, markDelete boo
 		return err
 	}
 	var successCids []string
-	log.ZDebug(ctx, "deleteAllMsgFromLocal", "conversations", conversations, "markDelete", markDelete)
+	log.ZDebug(ctx, "deleteAllMsgFromLocal", "conversations", logValue(conversations), "markDelete", markDelete)
 	for _, v := range conversations {
 		if err := c.clearConversationAndDeleteAllMsg(ctx, v.ConversationID, markDelete, c.db.ClearConversation); err != nil {
 			log.ZError(ctx, "clearConversation err", err, "conversationID", v.ConversationID)
@@ -126,7 +132,7 @@ func (c *Conversation) deleteMessage(ctx context.Context, conversationID string,
 	}
 
 	if localMessage.Seq == 0 || localMessage.Status == constant.MsgStatusSendFailed {
-		log.ZInfo(ctx, "delete msg seq is 0 or status is send failed, only delete in local", "msg", localMessage)
+		log.ZInfo(ctx, "delete msg seq is 0 or status is send failed, only delete in local", "msg", logChatLog(localMessage))
 		return c.deleteMessageFromLocal(ctx, conversationID, clientMsgID)
 	}
 
@@ -142,6 +148,12 @@ func (c *Conversation) deleteMessage(ctx context.Context, conversationID string,
 func (c *Conversation) deleteMessageFromLocal(ctx context.Context, conversationID string, clientMsgID string) error {
 	s, err := c.db.GetMessage(ctx, conversationID, clientMsgID)
 	if err != nil {
+		return err
+	}
+
+	// The secrets of the attachments of this message go first: a message that
+	// is gone must not leave the material that opens its attachments behind.
+	if err := c.removeAttachmentSecrets(ctx, conversationID, clientMsgID); err != nil {
 		return err
 	}
 
@@ -192,15 +204,35 @@ func (c *Conversation) deleteMessageFromLocal(ctx context.Context, conversationI
 
 func (c *Conversation) doDeleteMsgs(ctx context.Context, msg *sdkws.MsgData) error {
 	tips := sdkws.DeleteMsgsTips{}
-	utils.UnmarshalNotificationElem(msg.Content, &tips)
+	// A deletion notification this build cannot read destroys nothing, so it
+	// must not be reported as applied: the notifications of a conversation are
+	// delivered again from the sequence of the last one that was applied, and a
+	// destruction that was skipped here would never reach this device.
+	if err := utils.UnmarshalNotificationElem(msg.Content, &tips); err != nil {
+		log.ZWarn(ctx, "unmarshal failed", err, "msg", logWireMessage(msg))
+		return err
+	}
 	log.ZDebug(ctx, "doDeleteMsgs", "seqs", tips.Seqs)
 	for _, v := range tips.Seqs {
 		msg, err := c.db.GetMessageBySeq(ctx, tips.ConversationID, v)
 		if err != nil {
+			if nothingToDestroyLocally(err) {
+				// This device never held that message: there is nothing to
+				// destroy here.
+				log.ZDebug(ctx, "a deleted message is not on this device", "conversationID", tips.ConversationID, "seq", v)
+				continue
+			}
+			// A database that cannot answer leaves the message, and the secrets
+			// of its attachments, on this device: the notifications of the
+			// conversation must stop before it.
 			log.ZWarn(ctx, "GetMessageBySeq err", err, "conversationID", tips.ConversationID, "seq", v)
-			continue
+			return err
 		}
 		if err := c.deleteMessageFromLocal(ctx, tips.ConversationID, msg.ClientMsgID); err != nil {
+			if nothingToDestroyLocally(err) {
+				log.ZDebug(ctx, "a deleted message is not on this device", "conversationID", tips.ConversationID, "seq", v)
+				continue
+			}
 			log.ZWarn(ctx, "deleteMessageFromLocal err", err, "conversationID", tips.ConversationID, "seq", v)
 			return err
 		}
@@ -215,9 +247,19 @@ func (c *Conversation) doClearConversations(ctx context.Context, msg *sdkws.MsgD
 		return err
 	}
 
-	log.ZDebug(ctx, "doClearConversations", "tips", tips)
+	log.ZDebug(ctx, "doClearConversations", "tips", logClearConversationTips(tips))
 	for _, v := range tips.ConversationIDs {
 		if err := c.clearConversationAndDeleteAllMsg(ctx, v, false, c.db.ClearConversation); err != nil {
+			nothing, probeErr := c.holdsNothingToClear(ctx, v)
+			if nothing {
+				// This device holds neither the row nor the messages of the
+				// conversation: there is nothing to clear here.
+				log.ZDebug(ctx, "a cleared conversation holds nothing on this device", "conversationID", v)
+				continue
+			}
+			if probeErr != nil {
+				log.ZWarn(ctx, "the local state of a cleared conversation could not be read", probeErr, "conversationID", v)
+			}
 			log.ZWarn(ctx, "clearConversation err", err, "conversationID", v)
 			return err
 		}
