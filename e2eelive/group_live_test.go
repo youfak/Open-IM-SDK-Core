@@ -32,6 +32,7 @@ import (
 //	E2EE_LIVE_GROUP_ID      group of the server this run takes part in
 //	E2EE_LIVE_GROUP_CREATE  true to create the mls group of the conversation
 //	E2EE_LIVE_GROUP_ADD     userID:deviceID entries to add, separated by |
+//	E2EE_LIVE_GROUP_REMOVE  userID:deviceID entries to remove, separated by |
 //	E2EE_LIVE_GROUP_SESSION_TYPE  session type of the group, default 3
 //
 // Every other variable is the one TestLiveClient reads.
@@ -60,6 +61,10 @@ func TestLiveGroupClient(t *testing.T) {
 	added, err := splitGroupAdd(os.Getenv("E2EE_LIVE_GROUP_ADD"))
 	if err != nil {
 		t.Fatalf("E2EE_LIVE_GROUP_ADD: %v", err)
+	}
+	removed, err := splitGroupAdd(os.Getenv("E2EE_LIVE_GROUP_REMOVE"))
+	if err != nil {
+		t.Fatalf("E2EE_LIVE_GROUP_REMOVE: %v", err)
 	}
 
 	listener := newMsgListener()
@@ -142,6 +147,19 @@ func TestLiveGroupClient(t *testing.T) {
 			t.Fatalf("AddMLSGroupMember: %v", err)
 		}
 		cfg.report("member added user=%s device=%s", entry.userID, entry.deviceID)
+	}
+
+	// A device that is removed keeps the secrets of the epochs it was a member
+	// of, and must not be able to open a message of a later one.
+	removedStamp := time.Now().UnixNano()
+	for _, entry := range removed {
+		commitID := fmt.Sprintf("live-remove-%s-%d", entry.deviceID, removedStamp)
+		if err := open_im_sdk.RemoveMLSGroupMember("live-mls-remove", conversationID, groupID,
+			entry.userID, entry.deviceID, commitID); err != nil {
+			cfg.report("error remove: %v", err)
+			t.Fatalf("RemoveMLSGroupMember: %v", err)
+		}
+		cfg.report("member removed user=%s device=%s", entry.userID, entry.deviceID)
 	}
 
 	// The gateway batches a change of the online state of a connection and
