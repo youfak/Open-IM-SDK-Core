@@ -105,6 +105,7 @@ type config struct {
 	revokeDevice    string
 	revokeTrust     bool
 	challengeDir    string
+	expectDigests   []string
 }
 
 func env(name, fallback string) string {
@@ -166,6 +167,14 @@ func loadConfig(t *testing.T) config {
 		t.Fatalf("E2EE_LIVE_EXPECT must not be negative")
 	}
 	c.expect = expect
+	digests, err := parseDigests(os.Getenv("E2EE_LIVE_EXPECT_DIGESTS"))
+	if err != nil {
+		t.Fatalf("E2EE_LIVE_EXPECT_DIGESTS: %v", err)
+	}
+	c.expectDigests = digests
+	if len(c.expectDigests) > 0 && c.expect > 0 {
+		t.Fatalf("E2EE_LIVE_EXPECT must be 0 when E2EE_LIVE_EXPECT_DIGESTS names the messages")
+	}
 	waitMs, err := strconv.Atoi(env("E2EE_LIVE_WAIT_MS", "30000"))
 	if err != nil || waitMs <= 0 {
 		t.Fatalf("E2EE_LIVE_WAIT_MS must be positive")
@@ -190,6 +199,29 @@ func loadConfig(t *testing.T) config {
 		t.Fatalf("E2EE_LIVE_SETUP=enroll does not enable end-to-end encryption: it cannot send or receive")
 	}
 	return c
+}
+
+// parseDigests reads the digests a run waits for. Every one of them must be
+// a SHA-256 in hex: a run that waits for a digest it cannot compare would
+// count a message it did not ask for.
+func parseDigests(v string) ([]string, error) {
+	if strings.TrimSpace(v) == "" {
+		return nil, nil
+	}
+	out := make([]string, 0)
+	for _, part := range strings.Split(v, ",") {
+		sum := strings.ToLower(strings.TrimSpace(part))
+		if len(sum) != 64 {
+			return nil, fmt.Errorf("a digest must be 64 hex characters, got %d", len(sum))
+		}
+		for _, r := range sum {
+			if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+				return nil, fmt.Errorf("a digest must be hex")
+			}
+		}
+		out = append(out, sum)
+	}
+	return out, nil
 }
 
 func splitBodies(v string) []string {
@@ -458,20 +490,22 @@ func TestLiveClient(t *testing.T) {
 		cfg.report("sent clientMsgID=%s sha256=%s len=%d", id, sum, size)
 	}
 
-	received := 0
-	seen := map[string]bool{}
+	exp := newExpectation(cfg.expect, cfg.expectDigests)
 	replyIdx := 0
 	deadline := time.After(cfg.wait)
-	for received < cfg.expect || replyIdx < len(cfg.replies) {
+	for !exp.satisfied() || replyIdx < len(cfg.replies) {
 		select {
 		case m := <-listener.ch:
-			if m.SendID != cfg.peer || seen[m.ClientMsgID] {
+			if m.SendID != cfg.peer {
 				continue
 			}
-			seen[m.ClientMsgID] = true
-			received++
 			text, field := textOf(m)
 			sum, size := digest(text)
+			if !exp.accepts(m.ClientMsgID, sum) {
+				cfg.report("skip from=%s clientMsgID=%s field=%s sha256=%s len=%d",
+					m.SendID, m.ClientMsgID, field, sum, size)
+				continue
+			}
 			cfg.report("recv from=%s clientMsgID=%s field=%s sha256=%s len=%d",
 				m.SendID, m.ClientMsgID, field, sum, size)
 			if replyIdx < len(cfg.replies) {
@@ -487,17 +521,16 @@ func TestLiveClient(t *testing.T) {
 				cfg.report("sent clientMsgID=%s sha256=%s len=%d", id, rsum, rsize)
 			}
 		case <-deadline:
-			cfg.report("timeout sent=%d recv=%d expect=%d replies=%d",
-				sent, received, cfg.expect, len(cfg.replies))
-			t.Fatalf("timed out after %s: received %d of %d peer messages, %d of %d replies sent",
-				cfg.wait, received, cfg.expect, replyIdx, len(cfg.replies))
+			cfg.report("timeout sent=%d replies=%d %s", sent, replyIdx, exp.describe())
+			t.Fatalf("timed out after %s: %s, %d of %d replies sent",
+				cfg.wait, exp.describe(), replyIdx, len(cfg.replies))
 		}
 	}
 
 	// Give the last delivery a moment to settle so that a message that was
 	// already on the wire is not mistaken for a lost one.
 	time.Sleep(2 * time.Second)
-	cfg.report("done sent=%d recv=%d", sent, received)
+	cfg.report("done sent=%d recv=%d", sent, exp.receivedCount())
 }
 
 // send writes one text message to the peer and waits until the server
