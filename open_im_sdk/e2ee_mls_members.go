@@ -21,9 +21,9 @@ import (
 //   - what must change in the group so that it holds exactly the eligible
 //     devices of the accounts a caller names.
 //
-// A plan is not applied here. The caller performs the additions and the
-// removals and delivers the Commit and the Welcome, because the transport of
-// the control messages of a group is not wired yet.
+// A plan is not applied here. This surface reports and plans, and changes
+// nothing: the caller performs the additions and the removals, and the change
+// surface delivers the Commit and the Welcome they produced.
 //
 // # Rules
 //

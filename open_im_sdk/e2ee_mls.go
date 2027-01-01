@@ -49,8 +49,10 @@ import (
 //
 // # Known limits of this slice
 //
-//   - The transport of the Commit and the Welcome is not wired, so a change of
-//     the group members reaches a peer only when a caller delivers it.
+//   - The caller decides who may be added to a group or removed from it: this
+//     package performs a change it is asked for and delivers what that change
+//     produced, and it never reconciles a group with the membership of the
+//     server on its own.
 
 // errNoMLSEngine means no MLS engine is installed, so no group may be
 // encrypted or opened.
