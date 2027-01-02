@@ -197,7 +197,7 @@ func (x *streamHandler) tryAsyncSync(ctx context.Context, conversationID string,
 		defer x.lock.Unlock()
 		sp, err := x.getMsg(ctx, conversationID, clientMsgID)
 		if err != nil {
-			log.ZDebug(ctx, "getMsg failed", err, "conversationID", conversationID, "clientMsgID", clientMsgID)
+			log.ZDebug(ctx, "getMsg failed", "err", err, "conversationID", conversationID, "clientMsgID", clientMsgID)
 			return false
 		}
 		if sp.Syncing {

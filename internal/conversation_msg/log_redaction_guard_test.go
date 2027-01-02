@@ -164,6 +164,9 @@ func logCallViolations(fset *token.FileSet, file *ast.File) []string {
 		for i := 0; i+1 < len(args); i += 2 {
 			keyLit, ok := args[i].(*ast.BasicLit)
 			if !ok || keyLit.Kind != token.STRING {
+				pos := fset.Position(args[i].Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: a key that is not a string literal cannot be checked",
+					filepath.Base(pos.Filename), pos.Line))
 				continue
 			}
 			key, err := strconv.Unquote(keyLit.Value)
@@ -238,6 +241,22 @@ func f(ctx context.Context, value int64) {
 `
 	if got := violationsOfSource(t, source); len(got) != 0 {
 		t.Fatalf("a sequence view must be accepted for a guarded key: %v", got)
+	}
+}
+
+// TestALogCallWithAKeyThatIsNotALiteralIsRefused pins the second loophole of
+// the guard: a key the guard cannot read is a key it cannot check. A key that
+// is not a string literal may guard a body, so the call is refused instead of
+// being skipped.
+func TestALogCallWithAKeyThatIsNotALiteralIsRefused(t *testing.T) {
+	source := `package conversation_msg
+
+func f(ctx context.Context, key string, body any) {
+	log.ZWarn(ctx, "a log line", nil, key, body)
+}
+`
+	if got := violationsOfSource(t, source); len(got) == 0 {
+		t.Fatal("a log call whose key is not a string literal must be refused")
 	}
 }
 
