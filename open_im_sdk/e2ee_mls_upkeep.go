@@ -300,6 +300,9 @@ func (u *UserContext) stopMLSKeyPackageUpkeep() {
 func (u *UserContext) onLongConnConnected() {
 	u.triggerMLSKeyPackageUpkeep()
 	u.triggerMLSReconciliation()
+	// A revocation may have happened while this device was away, so the
+	// account is asked again whether it still publishes this device.
+	go u.checkOwnDeviceEligibilitySafely(u.Context())
 }
 
 // ensureMLSKeyPackagesForUpkeep is what one run of the upkeep asks of this

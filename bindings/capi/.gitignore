@@ -1,0 +1,5 @@
+# Build products of the adapter. The header a client reads is include/openim_capi.h.
+openim_capi.dll
+openim_capi.h
+openim_capi.so
+openim_capi.dylib

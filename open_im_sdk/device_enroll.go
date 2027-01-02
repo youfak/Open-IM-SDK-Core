@@ -46,6 +46,11 @@ func (u *UserContext) enrollDevice(ctx context.Context, userID string) {
 		AccountID: userID,
 		TenantID:  cfg.TenantID,
 		DataDir:   cfg.DataDir,
+		// A platform that supplied its own protected store is enrolled into
+		// that store. Without one the package falls back to the store of this
+		// build, which on a platform that has none refuses rather than writes
+		// in the clear.
+		Storage: platformSecureStorage(),
 	})
 	if err != nil {
 		u.deviceEnrollErr = err
