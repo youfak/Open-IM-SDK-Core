@@ -22,6 +22,18 @@ import (
 // The views of this file extend the ones of e2ee.go, which cover the wire
 // message, the message structure and the stored message of the receive path.
 
+// seqLogView is what a log may carry about a sequence number.
+type seqLogView struct {
+	Seq int64
+}
+
+// logSeq returns the view of a sequence number.
+//
+// It takes an int64, so a message body can never be passed through it: that
+// is what makes it a safe shape for a guarded key, where the name of a
+// variable is not.
+func logSeq(n int64) any { return seqLogView{Seq: n} }
+
 // lengthLogView is what a log may carry about a value that is only
 // interesting for its size.
 type lengthLogView struct {

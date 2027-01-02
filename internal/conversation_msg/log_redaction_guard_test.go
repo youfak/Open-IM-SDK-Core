@@ -37,16 +37,21 @@ var viewFunctions = map[string]bool{
 	"logRevokeTips": true, "logMarkAsReadTips": true, "logClearConversationTips": true,
 	"logStreamTips": true, "logStreamElem": true,
 	"logPullRequest": true, "logPullResponse": true, "logUpdateConNode": true,
-	"logLength": true,
+	"logLength": true, "logSeq": true,
 }
 
 // safeValueIdents are identifiers that never carry a body.
+//
+// A name is not a type: an identifier is listed here only when no caller of
+// this package could plausibly hold a message body in a variable of that name.
+// A generic name such as value is not on this list, because a variable that
+// happens to be called that way can hold anything.
 var safeValueIdents = map[string]bool{
 	"conversationID": true, "conversationIDs": true, "conversationIDList": true,
 	"cidList": true, "seq": true, "seqs": true, "seqList": true,
 	"clientMsgID": true, "serverMsgID": true, "msgIDList": true,
 	"userID": true, "sendID": true, "recvID": true, "userName": true,
-	"groupMember": true, "count": true, "len": true, "value": true,
+	"groupMember": true, "count": true, "len": true,
 	"maxSeq": true, "minSeq": true, "lastEndSeq": true, "thisEndSeq": true,
 	"startSeq": true, "endSeq": true, "lostSeqList": true, "haveSeqList": true,
 	"markDelete": true, "duration": true, "cost": true, "err": true,
@@ -126,6 +131,116 @@ func carriesForbidden(expr ast.Expr) bool {
 	return found
 }
 
+// logCallViolations returns every log call of a parsed file that could write a
+// message body, a stored record or a serialized conversation to a log.
+func logCallViolations(fset *token.FileSet, file *ast.File) []string {
+	var violations []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "log" {
+			return true
+		}
+		start := -1
+		switch sel.Sel.Name {
+		case "ZDebug", "ZInfo":
+			start = 2
+		case "ZWarn", "ZError":
+			start = 3
+		default:
+			return true
+		}
+		if len(call.Args) <= start {
+			return true
+		}
+		args := call.Args[start:]
+		for i := 0; i+1 < len(args); i += 2 {
+			keyLit, ok := args[i].(*ast.BasicLit)
+			if !ok || keyLit.Kind != token.STRING {
+				continue
+			}
+			key, err := strconv.Unquote(keyLit.Value)
+			if err != nil {
+				continue
+			}
+			value := args[i+1]
+			pos := fset.Position(value.Pos())
+			if carriesForbidden(value) {
+				violations = append(violations, fmt.Sprintf("%s:%d: %q reads a body field or serializes a record",
+					filepath.Base(pos.Filename), pos.Line, key))
+				continue
+			}
+			if guardedLogKeys[key] && !isSafeGuardedValue(value) {
+				violations = append(violations, fmt.Sprintf("%s:%d: %q is logged without a log view",
+					filepath.Base(pos.Filename), pos.Line, key))
+			}
+		}
+		return true
+	})
+	return violations
+}
+
+// violationsOfSource parses one source text and returns its violations.
+func violationsOfSource(t *testing.T, source string) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "synthetic.go", source, 0)
+	if err != nil {
+		t.Fatalf("parse the synthetic file: %v", err)
+	}
+	return logCallViolations(fset, file)
+}
+
+// TestAGuardedKeyLoggedAsABareIdentifierIsRefused pins the loophole of the
+// guard: the name of a variable is not a type. A variable that happens to be
+// called value can hold a message body, so a guarded key logged as a bare
+// identifier of that name must be refused.
+func TestAGuardedKeyLoggedAsABareIdentifierIsRefused(t *testing.T) {
+	source := `package conversation_msg
+
+func f(ctx context.Context, value any) {
+	log.ZWarn(ctx, "a log line", nil, "value", value)
+}
+`
+	if got := violationsOfSource(t, source); len(got) == 0 {
+		t.Fatal("a guarded key logged as a bare identifier must be refused")
+	}
+}
+
+// The pair of the refusal above: a view is what makes a guarded key safe.
+func TestAGuardedKeyLoggedThroughAViewIsAccepted(t *testing.T) {
+	source := `package conversation_msg
+
+func f(ctx context.Context, value any) {
+	log.ZWarn(ctx, "a log line", nil, "value", logValue(value))
+}
+`
+	if got := violationsOfSource(t, source); len(got) != 0 {
+		t.Fatalf("a guarded key logged through a view must be accepted: %v", got)
+	}
+}
+
+// A sequence number is not a body, and the view that renders it takes an
+// int64, so no body can be passed through it.
+func TestASequenceViewIsAcceptedForAGuardedKey(t *testing.T) {
+	source := `package conversation_msg
+
+func f(ctx context.Context, value int64) {
+	log.ZWarn(ctx, "a log line", nil, "value", logSeq(value))
+}
+`
+	if got := violationsOfSource(t, source); len(got) != 0 {
+		t.Fatalf("a sequence view must be accepted for a guarded key: %v", got)
+	}
+}
+
 // TestNoLogCallCanCarryAMessageBody reads every source file of this package
 // and refuses any log call that could write a message body, a stored record
 // or a serialized conversation to a log.
@@ -146,55 +261,7 @@ func TestNoLogCallCanCarryAMessageBody(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pkg, ok := sel.X.(*ast.Ident)
-			if !ok || pkg.Name != "log" {
-				return true
-			}
-			start := -1
-			switch sel.Sel.Name {
-			case "ZDebug", "ZInfo":
-				start = 2
-			case "ZWarn", "ZError":
-				start = 3
-			default:
-				return true
-			}
-			if len(call.Args) <= start {
-				return true
-			}
-			args := call.Args[start:]
-			for i := 0; i+1 < len(args); i += 2 {
-				keyLit, ok := args[i].(*ast.BasicLit)
-				if !ok || keyLit.Kind != token.STRING {
-					continue
-				}
-				key, err := strconv.Unquote(keyLit.Value)
-				if err != nil {
-					continue
-				}
-				value := args[i+1]
-				pos := fset.Position(value.Pos())
-				if carriesForbidden(value) {
-					violations = append(violations, fmt.Sprintf("%s:%d: %q reads a body field or serializes a record",
-						filepath.Base(pos.Filename), pos.Line, key))
-					continue
-				}
-				if guardedLogKeys[key] && !isSafeGuardedValue(value) {
-					violations = append(violations, fmt.Sprintf("%s:%d: %q is logged without a log view",
-						filepath.Base(pos.Filename), pos.Line, key))
-				}
-			}
-			return true
-		})
+		violations = append(violations, logCallViolations(fset, file)...)
 	}
 
 	sort.Strings(violations)

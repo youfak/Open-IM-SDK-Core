@@ -179,7 +179,7 @@ func (c *Conversation) fetchMessagesWithGapCheck(ctx context.Context, conversati
 						return true
 					}
 					log.ZWarn(ctx, "The end sequence number of the message is more than the last end sequence number",
-						nil, "conversationID", conversationID, "value", value, "lastEndSeq", lastEndSeq)
+						nil, "conversationID", conversationID, "value", logSeq(value), "lastEndSeq", lastEndSeq)
 					return false
 				})
 			}
@@ -192,7 +192,7 @@ func (c *Conversation) fetchMessagesWithGapCheck(ctx context.Context, conversati
 						return true
 					}
 					log.ZWarn(ctx, "The end sequence number of the message is less than the last end sequence number",
-						nil, "conversationID", conversationID, "value", value, "lastEndSeq", lastEndSeq)
+						nil, "conversationID", conversationID, "value", logSeq(value), "lastEndSeq", lastEndSeq)
 					return false
 				})
 			}
