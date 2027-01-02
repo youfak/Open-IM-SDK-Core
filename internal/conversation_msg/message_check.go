@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
 	sdk "github.com/openimsdk/openim-sdk-core/v3/pkg/sdk_params_callback"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/utils"
@@ -26,7 +27,7 @@ func (c *Conversation) validateAndFillInternalGaps(ctx context.Context, conversa
 	maxSeq, minSeq, haveSeqList := c.getMaxAndMinHaveSeqList(*list)
 	log.ZDebug(ctx, "getMaxAndMinHaveSeqList is:", "maxSeq", maxSeq, "minSeq", minSeq, "haveSeqList", haveSeqList)
 	if maxSeq != 0 && minSeq != 0 {
-		lostSeqList := getLostSeqListWithLimitLength(minSeq, maxSeq, haveSeqList, isReverse)
+		lostSeqList := c.getLostSeqListWithoutTombstones(ctx, conversationID, minSeq, maxSeq, haveSeqList, isReverse)
 		lostSeqListLength = len(lostSeqList)
 		log.ZDebug(ctx, "get lost seqList is :", "maxSeq", maxSeq, "minSeq", minSeq, "lostSeqList", lostSeqList, "length:", lostSeqListLength)
 		if lostSeqListLength > 0 {
@@ -61,7 +62,7 @@ func (c *Conversation) validateAndFillInterBlockGaps(ctx context.Context, thisSt
 	}
 	if isLostSeq && lastEndSeq != 0 {
 		log.ZDebug(ctx, "get lost LastMinSeq is :", "lastEndSeq", lastEndSeq, "thisStartSeq", thisStartSeq, "startSeq", startSeq, "endSeq", endSeq)
-		lostSeqList := getLostSeqListWithLimitLength(startSeq, endSeq, []int64{}, isReverse)
+		lostSeqList := c.getLostSeqListWithoutTombstones(ctx, conversationID, startSeq, endSeq, []int64{}, isReverse)
 		log.ZDebug(ctx, "get lost lostSeqList is :", "lostSeqList", lostSeqList, "length:", len(lostSeqList))
 		if len(lostSeqList) > 0 {
 			log.ZDebug(ctx, "messageBlocksBetweenContinuityCheck", "lostSeqList", lostSeqList)
@@ -105,7 +106,7 @@ func (c *Conversation) checkEndBlock(ctx context.Context, conversationID string,
 					// The batch includes sequences but has not reached the maximum value,
 					// This condition indicates local-only messages, with `maxSeq < maxSeqRecorderMaxSeq` as the only case,
 					// since `lastEndSeq < maxSeqRecorderMaxSeq` is handled in inter-block continuity.
-					lostSeqList := getLostSeqListWithLimitLength(maxSeq+1, currentMaxSeq, []int64{}, isReverse)
+					lostSeqList := c.getLostSeqListWithoutTombstones(ctx, conversationID, maxSeq+1, currentMaxSeq, []int64{}, isReverse)
 					if len(lostSeqList) > 0 {
 						isShouldFetchMessage = true
 						seqList = lostSeqList
@@ -135,7 +136,7 @@ func (c *Conversation) checkEndBlock(ctx context.Context, conversationID string,
 					// The batch includes sequences but has not reached the minimum value,
 					// This condition indicates local-only messages, with `minSeq > userCanPullMinSeq` as the only case,
 					// since `lastMinSeq > userCanPullMinSeq` is handled in inter-block continuity.
-					lostSeqList := getLostSeqListWithLimitLength(userCanPullMinSeq, minSeq-1, []int64{}, isReverse)
+					lostSeqList := c.getLostSeqListWithoutTombstones(ctx, conversationID, userCanPullMinSeq, minSeq-1, []int64{}, isReverse)
 					if len(lostSeqList) > 0 {
 						isShouldFetchMessage = true
 						seqList = lostSeqList
@@ -172,7 +173,7 @@ func (c *Conversation) getMaxAndMinHaveSeqList(messages []*model_struct.LocalCha
 	return max, min, seqList
 }
 
-func getLostSeqListWithLimitLength(minSeq, maxSeq int64, haveSeqList []int64, isReverse bool) []int64 {
+func getLostSeqList(minSeq, maxSeq int64, haveSeqList []int64) []int64 {
 	var lostSeqList []int64
 	haveSeqSet := datautil.SliceSetAny(haveSeqList, func(e int64) int64 {
 		return e
@@ -183,7 +184,10 @@ func getLostSeqListWithLimitLength(minSeq, maxSeq int64, haveSeqList []int64, is
 			lostSeqList = append(lostSeqList, i)
 		}
 	}
+	return lostSeqList
+}
 
+func limitLostSeqList(lostSeqList []int64, isReverse bool) []int64 {
 	// If the lostSeqList exceeds the max limit, trim the list
 	if len(lostSeqList) > constant.PullMsgNumForReadDiffusion {
 		if isReverse {
@@ -197,6 +201,44 @@ func getLostSeqListWithLimitLength(minSeq, maxSeq int64, haveSeqList []int64, is
 
 	// Return the entire lostSeqList if it's within the limit
 	return lostSeqList
+}
+
+func getLostSeqListWithLimitLength(minSeq, maxSeq int64, haveSeqList []int64, isReverse bool) []int64 {
+	return limitLostSeqList(getLostSeqList(minSeq, maxSeq, haveSeqList), isReverse)
+}
+
+// getLostSeqListWithoutTombstones drops the sequences that were deleted on
+// this device: a tombstone is not a hole and must not be pulled again.
+func (c *Conversation) getLostSeqListWithoutTombstones(ctx context.Context, conversationID string, minSeq, maxSeq int64, haveSeqList []int64, isReverse bool) []int64 {
+	lostSeqList := getLostSeqList(minSeq, maxSeq, haveSeqList)
+	if len(lostSeqList) == 0 {
+		return nil
+	}
+	store, ok := c.db.(db_interface.MessageTombstoneModel)
+	if !ok {
+		return limitLostSeqList(lostSeqList, isReverse)
+	}
+	tombstones, err := store.GetMessageTombstones(ctx, conversationID, minSeq, maxSeq)
+	if err != nil {
+		// The tombstone decision could not be made: fail closed and do not
+		// turn the same sequences into repeated pulls.
+		log.ZWarn(ctx, "get message tombstones failed, skip filling gaps", err, "conversationID", conversationID)
+		return nil
+	}
+	filtered := make([]int64, 0, len(lostSeqList))
+	for _, seq := range lostSeqList {
+		blocked := false
+		for _, tombstone := range tombstones {
+			if tombstone.StartSeq <= seq && seq <= tombstone.EndSeq {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			filtered = append(filtered, seq)
+		}
+	}
+	return limitLostSeqList(filtered, isReverse)
 }
 
 // 1. Ensure that the amount of messages pulled at a time is lower than the amount pulled from the server.

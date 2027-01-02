@@ -247,6 +247,20 @@ func (NotificationSeqs) TableName() string {
 	return "local_notification_seqs"
 }
 
+// LocalMessageTombstone records that a server message sequence was deleted
+// locally. A tombstone covers either one sequence (StartSeq == EndSeq) or the
+// interval [StartSeq, EndSeq] that existed when a conversation was cleared.
+type LocalMessageTombstone struct {
+	ConversationID string `gorm:"column:conversation_id;primary_key;type:char(128)" json:"conversationID"`
+	StartSeq       int64  `gorm:"column:start_seq;primary_key" json:"startSeq"`
+	EndSeq         int64  `gorm:"column:end_seq;primary_key" json:"endSeq"`
+	CreatedAt      int64  `gorm:"column:created_at" json:"createdAt"`
+}
+
+func (LocalMessageTombstone) TableName() string {
+	return "local_message_tombstones"
+}
+
 type LocalUpload struct {
 	PartHash   string `gorm:"column:part_hash;primary_key" json:"partHash"`
 	UploadID   string `gorm:"column:upload_id;type:varchar(1000)" json:"uploadID"`

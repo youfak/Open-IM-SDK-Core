@@ -155,6 +155,9 @@ func (d *DataBase) initDB(ctx context.Context, logLevel int) error {
 	if err = db.AutoMigrate(&model_struct.LocalAppSDKVersion{}); err != nil {
 		return err
 	}
+	if err = db.AutoMigrate(&model_struct.LocalMessageTombstone{}); err != nil {
+		return err
+	}
 
 	if err = d.versionDataMigrate(ctx); err != nil {
 		return err
@@ -185,6 +188,7 @@ func (d *DataBase) versionDataMigrate(ctx context.Context) error {
 			&model_struct.LocalStranger{},
 			&model_struct.LocalSendingMessages{},
 			&model_struct.LocalVersionSync{},
+			&model_struct.LocalMessageTombstone{},
 		)
 		if err != nil {
 			return err

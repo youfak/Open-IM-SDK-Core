@@ -114,12 +114,42 @@ func (d *DataBase) BatchInsertMessageList(ctx context.Context, conversationID st
 	}
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
+	seqs := make([]int64, 0, len(MessageList))
+	for _, message := range MessageList {
+		if message != nil {
+			seqs = append(seqs, message.Seq)
+		}
+	}
+	blocked, err := d.tombstonedSeqsLocked(ctx, conversationID, seqs)
+	if err != nil {
+		return errs.WrapMsg(err, "BatchInsertMessageList tombstone check failed")
+	}
+	if len(blocked) > 0 {
+		filtered := make([]*model_struct.LocalChatLog, 0, len(MessageList))
+		for _, message := range MessageList {
+			if message != nil && blocked[message.Seq] {
+				continue
+			}
+			filtered = append(filtered, message)
+		}
+		if len(filtered) == 0 {
+			return nil
+		}
+		MessageList = filtered
+	}
 	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Create(MessageList).Error, "BatchInsertMessageList failed")
 }
 
 func (d *DataBase) InsertMessage(ctx context.Context, conversationID string, Message *model_struct.LocalChatLog) error {
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
+	blocked, err := d.tombstonedSeqsLocked(ctx, conversationID, []int64{Message.Seq})
+	if err != nil {
+		return errs.WrapMsg(err, "InsertMessage tombstone check failed")
+	}
+	if blocked[Message.Seq] {
+		return nil
+	}
 	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Create(Message).Error, "InsertMessage failed")
 }
 func (d *DataBase) GetMessage(ctx context.Context, conversationID string, clientMsgID string) (*model_struct.LocalChatLog, error) {
@@ -192,25 +222,70 @@ func (d *DataBase) GetMessageList(ctx context.Context, conversationID string, co
 func (d *DataBase) DeleteConversationAllMessages(ctx context.Context, conversationID string) error {
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
-	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Where("1 = 1").Delete(model_struct.LocalChatLog{}).Error, "DeleteConversationAllMessages failed")
+	tableName := utils.GetTableName(conversationID)
+	return errs.WrapMsg(d.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var maxSeq int64
+		if err := tx.Table(tableName).Select("IFNULL(MAX(seq), 0)").Find(&maxSeq).Error; err != nil {
+			return err
+		}
+		// Only the sequences that existed at the moment of the clear are
+		// tombstoned: messages that arrive later keep their sequence and stay
+		// visible.
+		if maxSeq > 0 {
+			if err := recordConversationTombstoneUpToSeqTx(tx, conversationID, maxSeq); err != nil {
+				return err
+			}
+		}
+		return tx.Table(tableName).Where("1 = 1").Delete(model_struct.LocalChatLog{}).Error
+	}), "DeleteConversationAllMessages failed")
 }
 
 func (d *DataBase) MarkDeleteConversationAllMessages(ctx context.Context, conversationID string) error {
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
-	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Where("1 = 1").Updates(model_struct.LocalChatLog{Status: constant.MsgStatusHasDeleted}).Error, "DeleteConversationAllMessages failed")
+	tableName := utils.GetTableName(conversationID)
+	return errs.WrapMsg(d.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var maxSeq int64
+		if err := tx.Table(tableName).Select("IFNULL(MAX(seq), 0)").Find(&maxSeq).Error; err != nil {
+			return err
+		}
+		// Marking a message as deleted hides it without removing its row, so a
+		// deletion that is not remembered lets a later pull write the message
+		// back. Only the sequences that existed at the moment of the mark are
+		// tombstoned: messages that arrive later stay visible.
+		if err := recordConversationTombstoneUpToSeqTx(tx, conversationID, maxSeq); err != nil {
+			return err
+		}
+		return tx.Table(tableName).Where("1 = 1").Updates(model_struct.LocalChatLog{Status: constant.MsgStatusHasDeleted}).Error
+	}), "MarkDeleteConversationAllMessages failed")
 }
 
 func (d *DataBase) DeleteConversationMsgs(ctx context.Context, conversationID string, msgIDs []string) error {
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
-	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Where("client_msg_id IN ?", msgIDs).Delete(model_struct.LocalChatLog{}).Error, "DeleteConversationMsgs failed")
+	tableName := utils.GetTableName(conversationID)
+	return errs.WrapMsg(d.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var seqs []int64
+		if err := tx.Table(tableName).Where("client_msg_id IN ? AND seq > ?", msgIDs, 0).Pluck("seq", &seqs).Error; err != nil {
+			return err
+		}
+		if err := recordMessageTombstonesTx(tx, conversationID, seqs); err != nil {
+			return err
+		}
+		return tx.Table(tableName).Where("client_msg_id IN ?", msgIDs).Delete(model_struct.LocalChatLog{}).Error
+	}), "DeleteConversationMsgs failed")
 }
 
 func (d *DataBase) DeleteConversationMsgsBySeqs(ctx context.Context, conversationID string, seqs []int64) error {
 	d.mRWMutex.Lock()
 	defer d.mRWMutex.Unlock()
-	return errs.WrapMsg(d.conn.WithContext(ctx).Table(utils.GetTableName(conversationID)).Where("seq IN ?", seqs).Delete(model_struct.LocalChatLog{}).Error, "DeleteConversationMsgs failed")
+	tableName := utils.GetTableName(conversationID)
+	return errs.WrapMsg(d.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := recordMessageTombstonesTx(tx, conversationID, seqs); err != nil {
+			return err
+		}
+		return tx.Table(tableName).Where("seq IN ?", seqs).Delete(model_struct.LocalChatLog{}).Error
+	}), "DeleteConversationMsgs failed")
 }
 
 func (d *DataBase) SearchMessageByContentType(ctx context.Context, contentType []int, senderUserIDList []string, conversationID string, startTime, endTime int64, offset, count int) (result []*model_struct.LocalChatLog, err error) {

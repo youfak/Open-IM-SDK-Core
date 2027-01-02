@@ -84,6 +84,20 @@ type MessageModel interface {
 	GetNotificationAllSeqs(ctx context.Context) ([]*model_struct.NotificationSeqs, error)
 }
 
+// MessageTombstoneModel exposes the local deletion tombstones of messages.
+// A backend that does not keep tombstones does not implement it.
+type MessageTombstoneModel interface {
+	GetMessageTombstones(ctx context.Context, conversationID string, minSeq, maxSeq int64) ([]*model_struct.LocalMessageTombstone, error)
+}
+
+// MessageTombstoneRecorder remembers the messages a local deletion removed.
+// It is kept apart from MessageTombstoneModel so that a backend that only
+// reads tombstones keeps filtering the gaps it is asked about.
+type MessageTombstoneRecorder interface {
+	RecordMessageTombstones(ctx context.Context, conversationID string, seqs []int64) error
+	RecordConversationTombstonesUpToSeq(ctx context.Context, conversationID string, seq int64) error
+}
+
 type ConversationModel interface {
 	GetConversationByUserID(ctx context.Context, userID string) (*model_struct.LocalConversation, error)
 	GetAllConversationListDB(ctx context.Context) ([]*model_struct.LocalConversation, error)
