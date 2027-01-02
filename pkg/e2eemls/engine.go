@@ -169,6 +169,10 @@ type Engine struct {
 
 	mu        sync.Mutex
 	opCounter int64
+
+	// replenishMu serialises the replenishment of the key package
+	// inventory, so two callers cannot upload the same batch twice.
+	replenishMu sync.Mutex
 }
 
 // NewEngine returns an Engine.
@@ -445,8 +449,24 @@ func (e *Engine) RemoveMember(ctx context.Context, conversationID, targetUserID,
 // Every KeyPackage is persisted before it leaves this process; the private
 // init keys stay inside the crypto core.
 func (e *Engine) PublishKeyPackages(ctx context.Context, count int) error {
+	packages, err := e.generateKeyPackages(ctx, count)
+	if err != nil {
+		return err
+	}
+	_, err = e.dir.UploadKeyPackages(e.withOperationID(ctx), packages)
+	return err
+}
+
+// generateKeyPackages produces count fresh one-time KeyPackages of this
+// device.
+//
+// Every KeyPackage is persisted by the crypto core before it leaves this
+// process, and the private init keys stay inside it. A package is never
+// produced twice: the identifier is derived from the material, so two uploads
+// of one KeyPackage collide instead of being stored twice.
+func (e *Engine) generateKeyPackages(ctx context.Context, count int) ([]deviceapi.KeyPackageUpload, error) {
 	if count <= 0 {
-		return fmt.Errorf("e2eemls: %w: the number of packages must be positive", ErrInvalidRequest)
+		return nil, fmt.Errorf("e2eemls: %w: the number of packages must be positive", ErrInvalidRequest)
 	}
 	nowMs := e.nowMs()
 	expiresAt := nowMs + e.ttl.Milliseconds()
@@ -454,10 +474,8 @@ func (e *Engine) PublishKeyPackages(ctx context.Context, count int) error {
 	for i := 0; i < count; i++ {
 		material, err := e.device.KeyPackageGenerate(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		// The identifier is derived from the material, so two uploads of one
-		// KeyPackage collide instead of being stored twice.
 		sum := sha256.Sum256(material)
 		packages = append(packages, deviceapi.KeyPackageUpload{
 			KeyPackageID: hex.EncodeToString(sum[:16]),
@@ -468,8 +486,7 @@ func (e *Engine) PublishKeyPackages(ctx context.Context, count int) error {
 			ExpiresAt:    expiresAt,
 		})
 	}
-	_, err := e.dir.UploadKeyPackages(e.withOperationID(ctx), packages)
-	return err
+	return packages, nil
 }
 
 // Encrypt builds the envelope of one message.
