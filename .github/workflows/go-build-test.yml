@@ -24,14 +24,31 @@ jobs:
       - name: Checkout Server repository
         uses: actions/checkout@v4
 
+      - name: Check out the protocol fork at a pinned commit
+        # The E2EE protocol namespaces exist only in this fork, so the build
+        # resolves them from the working tree through a temporary go.work.
+        uses: actions/checkout@v4
+        with:
+          repository: youfak/protocol
+          ref: 4f7f33b7c09c35f8f1c870a0ccc23274b7c94504
+          path: protocol
+
       - name: Set up Go ${{ matrix.go_version }}
         uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go_version }}
 
+      - name: Create the temporary workspace
+        run: |
+          set -euo pipefail
+          go work init . ./protocol
+          cat go.work
+
       - name: Build test SDK core
         run: |
-          go mod tidy
+          # go mod tidy resolves imports per module and ignores go.work, so it
+          # cannot succeed while the protocol fork is only reachable through the
+          # workspace. The requirements in go.mod and go.sum are already pinned.
           go generate ./...
           cd wasm/cmd && make wasm
 
@@ -92,9 +109,28 @@ jobs:
           mage start
           mage check
 
+      - name: Check out the protocol fork at a pinned commit
+        # The E2EE protocol namespaces exist only in this fork, so the SDK core
+        # resolves them from the working tree through a temporary go.work. This
+        # runs after the server steps, so the upstream server checkout above is
+        # never affected by a workspace it is not part of.
+        uses: actions/checkout@v4
+        with:
+          repository: youfak/protocol
+          ref: 4f7f33b7c09c35f8f1c870a0ccc23274b7c94504
+          path: protocol
+
+      - name: Create the temporary workspace
+        run: |
+          set -euo pipefail
+          go work init . ./protocol
+          cat go.work
+
       - name: Build test SDK core
         run: |
-          go mod tidy
+          # go mod tidy resolves imports per module and ignores go.work, so it
+          # cannot succeed while the protocol fork is only reachable through the
+          # workspace.
           cd integration_test
           mkdir data
           go run main.go -lgr 0.8 -imf -crg -ckgn -ckcon -sem -ckmsn -u 20 -su 5 -lg 2 -cg 2 -cgm 3 -sm 10 -gm 10 -reg
