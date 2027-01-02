@@ -44,6 +44,12 @@ jobs:
           go work init . ./protocol
           cat go.work
 
+      - name: Verify that the production build excludes the live test store
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/liveguard/
       - name: Build test SDK core
         run: |
           # go mod tidy resolves imports per module and ignores go.work, so it
@@ -54,87 +60,225 @@ jobs:
 
   # TODO: add coverage test
   go-test:
-    name: Benchmark Test with go ${{ matrix.go_version }} on ${{ matrix.os }}
+    name: E2EE live test with go ${{ matrix.go_version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write
+      contents: read
     env:
       SERVER_DIR: open-im-server
-      NOTIFICATION_CONFIG_PATH: config/notification.yml
-      SHARE_CONFIG_PATH: config/share.yml
-    #   pull-requests: write
+      PROTOCOL_DIR: protocol
+      CRYPTO_CORE_DIR: e2ee-crypto-core
+      E2EE_LIVE_WORKDIR: ${{ runner.temp }}/e2ee-live
+      E2EE_LIVE_CLIENT_BIN: ${{ runner.temp }}/e2ee-live/bin/e2eelive.test
+      E2EE_LIVE_API: http://127.0.0.1:10002
+      E2EE_LIVE_WS: ws://127.0.0.1:10001
+      E2EE_LIVE_TENANT: openim-e2ee-live
+      E2EE_LIVE_SUITE: signal/pqxdh-triple-ratchet/v1
+      OPENIM_SHARE_SECRET: "123456"
+      OPENIM_LOG_DIR: ${{ runner.temp }}/openim-logs
+      E2EE_LIVE_KEY_DIR: ${{ runner.temp }}/e2ee-live-key
+      E2EE_LIVE_STORE_KEY_FILE: ${{ runner.temp }}/e2ee-live-key/store.key
     strategy:
       matrix:
         os: [ubuntu-latest]
-        go_version: ["1.22.x"]
+        go_version: ["1.26.x"]
 
     steps:
       - name: Checkout SDK repository
         uses: actions/checkout@v4
 
-      - name: Checkout Server repository
+      - name: Check out the protocol fork at a pinned commit
+        # The E2EE protocol namespaces exist only in this fork. The SDK core and
+        # the server fork both resolve the protocol module through workspaces.
         uses: actions/checkout@v4
         with:
-          repository: "openimsdk/open-im-server"
+          repository: youfak/protocol
+          ref: 4f7f33b7c09c35f8f1c870a0ccc23274b7c94504
+          path: ${{ env.PROTOCOL_DIR }}
+
+      - name: Check out the server fork at a pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: youfak/open-im-server
+          ref: c19401ad8b4231f7bf28acd692df05a9accfa9e0
           path: ${{ env.SERVER_DIR }}
+
+      - name: Check out the crypto core fork at a pinned commit
+        # The e2ee_cgo build links this Rust static library through cgo.
+        uses: actions/checkout@v4
+        with:
+          repository: youfak/e2ee-crypto-core
+          ref: dd01468a79d8554e9daaabc147efb8075a8d1f09
+          path: ${{ env.CRYPTO_CORE_DIR }}
 
       - name: Set up Go ${{ matrix.go_version }}
         uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go_version }}
 
-      - name: Get Server dependencies
+      - name: Set up Rust 1.98.0
         run: |
-          cd ${{ env.SERVER_DIR }}
-          go install github.com/magefile/mage@latest
-          go mod download
+          set -euo pipefail
+          rustup toolchain install 1.98.0 --profile minimal --no-self-update
+          rustup default 1.98.0
+          rustc --version
+          cargo --version
+
+      - name: Create the SDK core workspace
+        run: |
+          set -euo pipefail
+          GOWORK=off go work init . ./protocol
+          cat go.work
+
+      - name: Create the server workspace
+        working-directory: ${{ env.SERVER_DIR }}
+        env:
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          go work init . ../protocol
+          cat go.work
 
       - name: Install yq
         run: |
-          sudo wget https://github.com/mikefarah/yq/releases/download/v4.34.1/yq_linux_amd64 -O /usr/bin/yq
-          sudo chmod +x /usr/bin/yq
+          set -euo pipefail
+          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.34.1/yq_linux_amd64 -O /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
 
-      - name: Modify Server Configuration
-        run: |
-          cd ${{ env.SERVER_DIR }}
-          yq e '.groupCreated.isSendMsg = true' -i ${{ env.NOTIFICATION_CONFIG_PATH }}
-          yq e '.friendApplicationApproved.isSendMsg = true' -i ${{ env.NOTIFICATION_CONFIG_PATH }}
-          yq e '.secret = 123456' -i ${{ env.SHARE_CONFIG_PATH }}
-
-      - name: Start Server Services
-        run: |
-          cd ${{ env.SERVER_DIR }}
-          docker compose up -d
-          mage build
-          mage start
-          mage check
-
-      - name: Check out the protocol fork at a pinned commit
-        # The E2EE protocol namespaces exist only in this fork, so the SDK core
-        # resolves them from the working tree through a temporary go.work. This
-        # runs after the server steps, so the upstream server checkout above is
-        # never affected by a workspace it is not part of.
-        uses: actions/checkout@v4
-        with:
-          repository: youfak/protocol
-          ref: 4f7f33b7c09c35f8f1c870a0ccc23274b7c94504
-          path: protocol
-
-      - name: Create the temporary workspace
+      - name: Configure the server for end-to-end encryption
+        working-directory: ${{ env.SERVER_DIR }}
         run: |
           set -euo pipefail
-          go work init . ./protocol
-          cat go.work
+          mkdir -p "$OPENIM_LOG_DIR"
+          yq e '.secret = strenv(OPENIM_SHARE_SECRET)' -i config/share.yml
+          yq e '.tenantID = strenv(E2EE_LIVE_TENANT)' -i config/share.yml
+          # Policy 0 keeps every issued token valid instead of kicking another
+          # session of the same terminal while the scenarios run one after another.
+          yq e '.multiLogin.policy = 0' -i config/share.yml
+          yq e '.storageLocation = strenv(OPENIM_LOG_DIR)' -i config/log.yml
+          # The live flows need no server notification message, and a plaintext
+          # notification must not enter an encrypted group conversation.
+          yq e '.groupCreated.isSendMsg = false' -i config/notification.yml
+          yq e '.enabled = true' -i config/openim-rpc-e2ee.yml
+          yq e '.userVisible = true' -i config/openim-rpc-e2ee.yml
+          yq e '.securityEnforced = true' -i config/openim-rpc-e2ee.yml
+          yq e '.minSecureVersion = "1.0.0"' -i config/openim-rpc-e2ee.yml
+          yq e '.supportedCipherSuites = ["signal/pqxdh-triple-ratchet/v1", "MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519"]' -i config/openim-rpc-e2ee.yml
+          seed="$(openssl rand -base64 32)"
+          bytes="$(printf '%s' "$seed" | base64 -d | wc -c | tr -d ' ')"
+          if [ "$bytes" != "32" ]; then
+            echo "the directory signing seed is not 32 bytes" >&2
+            exit 1
+          fi
+          OPENIM_DIRECTORY_SEED="$seed" yq e '.directorySigningKeySeed = strenv(OPENIM_DIRECTORY_SEED)' -i config/openim-rpc-e2ee.yml
+          unset seed bytes
+          yq e '.directorySigningKeyId = "dir-ci-live-1"' -i config/openim-rpc-e2ee.yml
+          # Show the resulting document without printing the signing seed.
+          yq e '.directorySigningKeySeed = "***"' config/openim-rpc-e2ee.yml
+          yq e '.enabled and .userVisible and .securityEnforced' config/openim-rpc-e2ee.yml | grep -qx true
+          [ "$(yq e '.secret' config/share.yml)" = "$OPENIM_SHARE_SECRET" ]
+          [ "$(yq e '.tenantID' config/share.yml)" = "$E2EE_LIVE_TENANT" ]
 
-      - name: Build test SDK core
+      - name: Start the server dependencies
+        working-directory: ${{ env.SERVER_DIR }}
         run: |
-          # go mod tidy resolves imports per module and ignores go.work, so it
-          # cannot succeed while the protocol fork is only reachable through the
-          # workspace.
-          cd integration_test
-          mkdir data
-          go run main.go -lgr 0.8 -imf -crg -ckgn -ckcon -sem -ckmsn -u 20 -su 5 -lg 2 -cg 2 -cgm 3 -sm 10 -gm 10 -reg
+          set -euo pipefail
+          docker compose up -d
+          docker compose ps
 
+      - name: Build the standalone server
+        working-directory: ${{ env.SERVER_DIR }}
+        env:
+          GOWORK: ${{ github.workspace }}/open-im-server/go.work
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go build -o "$GITHUB_WORKSPACE/$SERVER_DIR/openim-standalone" ./cmd
+
+      - name: Start the standalone server
+        working-directory: ${{ env.SERVER_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/$SERVER_DIR/openim-standalone" -c config > "$RUNNER_TEMP/server.log" 2>&1 &
+          server_pid=$!
+          ready=0
+          for _ in $(seq 1 120); do
+            if curl -s -o /dev/null --max-time 2 http://127.0.0.1:10002/ \
+               && (exec 3<>/dev/tcp/127.0.0.1/10001) 2>/dev/null; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "the server exited before the API and the message gateway came up" >&2
+              cat "$RUNNER_TEMP/server.log" >&2 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            echo "the server did not listen on ports 10002 and 10001 in time" >&2
+            cat "$RUNNER_TEMP/server.log" >&2 || true
+            exit 1
+          fi
+          echo "the API and the message gateway are listening"
+
+      - name: Build the crypto core static library
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path "$CRYPTO_CORE_DIR/Cargo.toml" --release --locked
+          test -f "$CRYPTO_CORE_DIR/target/release/libe2ee_crypto_core.a"
+
+      - name: Create the ephemeral live store key
+        # One key per run, held outside the workspace so it can reach neither a
+        # log, a cache nor a build artifact. It is never printed.
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$E2EE_LIVE_KEY_DIR"
+          openssl rand -base64 32 | tr -d '\n' > "$E2EE_LIVE_STORE_KEY_FILE"
+          chmod 600 "$E2EE_LIVE_STORE_KEY_FILE"
+          bytes="$(base64 -d < "$E2EE_LIVE_STORE_KEY_FILE" | wc -c | tr -d ' ')"
+          if [ "$bytes" != "32" ]; then
+            echo "the live store key is not 32 bytes" >&2
+            exit 1
+          fi
+          echo "the live store key is 32 bytes"
+      - name: Build the live test client
+        env:
+          GOWORK: ${{ github.workspace }}/go.work
+          GOFLAGS: -mod=readonly
+          CGO_ENABLED: "1"
+          CGO_LDFLAGS: ${{ github.workspace }}/e2ee-crypto-core/target/release/libe2ee_crypto_core.a -lpthread -ldl -lm
+        run: |
+          set -euo pipefail
+          mkdir -p "$E2EE_LIVE_WORKDIR/bin"
+          go test -tags "e2ee_cgo e2ee_live" -c -o "$E2EE_LIVE_CLIENT_BIN" ./e2eelive
+
+      - name: Verify that the production build excludes the live test store
+        env:
+          GOWORK: ${{ github.workspace }}/go.work
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/liveguard/
+      - name: Run the live end-to-end encryption scenarios
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          bash scripts/e2ee-live-ci.sh
+
+      - name: Report the server log when the run fails
+        if: failure()
+        run: |
+          tail -n 300 "$RUNNER_TEMP/server.log" || true
+
+      - name: Destroy the ephemeral live store key and the test data
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$E2EE_LIVE_KEY_DIR" "$E2EE_LIVE_WORKDIR"
 #      - name: Stop Server
 #        run: |
 #          cd ${{ github.workspace }}/open-im-server
