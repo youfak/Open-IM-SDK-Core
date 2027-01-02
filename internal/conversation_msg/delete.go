@@ -20,6 +20,7 @@ import (
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/common"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/utils"
 	"github.com/openimsdk/openim-sdk-core/v3/sdk_struct"
@@ -155,6 +156,17 @@ func (c *Conversation) deleteMessageFromLocal(ctx context.Context, conversationI
 	// is gone must not leave the material that opens its attachments behind.
 	if err := c.removeAttachmentSecrets(ctx, conversationID, clientMsgID); err != nil {
 		return err
+	}
+
+	// The deletion is remembered before the message is marked: a deletion that
+	// cannot be recorded would let a later pull write the message back. A
+	// message that never got a server sequence cannot be pulled again.
+	if s.Seq > 0 {
+		if recorder, ok := c.db.(db_interface.MessageTombstoneRecorder); ok {
+			if err := recorder.RecordMessageTombstones(ctx, conversationID, []int64{s.Seq}); err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := c.db.UpdateColumnsMessage(ctx, conversationID, clientMsgID, map[string]interface{}{"status": constant.MsgStatusHasDeleted}); err != nil {
