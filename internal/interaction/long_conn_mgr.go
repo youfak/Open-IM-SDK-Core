@@ -193,7 +193,7 @@ func (c *LongConnMgr) SendReqWaitResp(ctx context.Context, m proto.Message, reqI
 		Order: orderInfo,
 	}
 	c.send <- msg
-	log.ZDebug(ctx, "send message to send channel success", "msg", m, "reqIdentifier", reqIdentifier)
+	log.ZDebug(ctx, "send message to send channel success", "msg", logValue(m), "reqIdentifier", reqIdentifier)
 	select {
 	case <-ctx.Done():
 		return sdkerrs.ErrCtxDeadline
@@ -425,12 +425,12 @@ func (c *LongConnMgr) dispatchMessage(message Message) {
 			resp.ErrCode = code.Code()
 			resp.ErrMsg = code.Msg()
 		} else {
-			log.ZError(c.ctx, "writeBinaryMsgAndRetry failed", err, "wsReq", message.Message)
+			log.ZError(c.ctx, "writeBinaryMsgAndRetry failed", err, "wsReq", logWsReq(message.Message))
 		}
 
 	}
 	if nErr := c.Syncer.notifyCh(message.Resp, resp, 1); nErr != nil {
-		log.ZError(c.ctx, "TriggerCmdNewMsgCome failed", nErr, "wsResp", resp)
+		log.ZError(c.ctx, "TriggerCmdNewMsgCome failed", nErr, "wsResp", logWsRespPtr(resp))
 	}
 }
 
@@ -570,7 +570,7 @@ func (c *LongConnMgr) writeBinaryMsgAndRetry(msg *GeneralWsReq) (chan *GeneralWs
 	for i := 0; i < maxReconnectAttempts; i++ {
 		err := c.writeBinaryMsg(*msg)
 		if err != nil {
-			log.ZError(c.ctx, "send binary message error", err, "message", msg)
+			log.ZError(c.ctx, "send binary message error", err, "message", logWsReqPtr(msg))
 			c.closedErr = err
 			_ = c.close()
 			time.Sleep(time.Second * 1)
@@ -657,18 +657,19 @@ func (c *LongConnMgr) close() error {
 }
 
 func (c *LongConnMgr) handleMessage(message []byte) error {
+	raw := message
 	if c.IsCompression {
 		var decompressErr error
 		message, decompressErr = c.compressor.DecompressWithPool(message)
 		if decompressErr != nil {
-			log.ZError(c.ctx, "DeCompress failed", decompressErr, message)
+			log.ZError(c.ctx, "DeCompress failed", decompressErr, "message", logValue(raw))
 			return sdkerrs.ErrMsgDeCompression
 		}
 	}
 	var wsResp GeneralWsResp
 	err := c.encoder.Decode(message, &wsResp)
 	if err != nil {
-		log.ZError(c.ctx, "decodeBinaryWs err", err, "message", message)
+		log.ZError(c.ctx, "decodeBinaryWs err", err, "message", logValue(message))
 		return sdkerrs.ErrMsgDecodeBinaryWs
 	}
 	ctx := context.WithValue(c.ctx, "operationID", wsResp.OperationID)
@@ -677,11 +678,11 @@ func (c *LongConnMgr) handleMessage(message []byte) error {
 	switch wsResp.ReqIdentifier {
 	case constant.PushMsg:
 		if err = c.doPushMsg(ctx, wsResp); err != nil {
-			log.ZError(ctx, "doWSPushMsg failed", err, "wsResp", wsResp)
+			log.ZError(ctx, "doWSPushMsg failed", err, "wsResp", logWsResp(wsResp))
 		}
 	case constant.LogoutMsg:
 		if err := c.Syncer.NotifyResp(ctx, wsResp); err != nil {
-			log.ZError(ctx, "notifyResp failed", err, "wsResp", wsResp)
+			log.ZError(ctx, "notifyResp failed", err, "wsResp", logWsResp(wsResp))
 		}
 		c.mb.Close()
 		return sdkerrs.ErrLoginOut
@@ -712,7 +713,7 @@ func (c *LongConnMgr) handleMessage(message []byte) error {
 		}
 	case constant.WsSubUserOnlineStatus:
 		if err := c.handlerUserOnlineChange(ctx, wsResp); err != nil {
-			log.ZError(ctx, "handlerUserOnlineChange failed", err, "wsResp", wsResp)
+			log.ZError(ctx, "handlerUserOnlineChange failed", err, "wsResp", logWsResp(wsResp))
 		}
 	default:
 		return sdkerrs.ErrMsgBinaryTypeNotSupport
@@ -728,7 +729,7 @@ func (c *LongConnMgr) handlerUserOnlineChange(ctx context.Context, wsResp Genera
 	if err := proto.Unmarshal(wsResp.Data, &tips); err != nil {
 		return err
 	}
-	log.ZDebug(ctx, "handlerUserOnlineChange", "tips", &tips)
+	log.ZDebug(ctx, "handlerUserOnlineChange", "tips", logSubUserOnlineStatusTips(&tips))
 	c.callbackUserOnlineChange(c.sub.setUserState(tips.Subscribers))
 	return nil
 }
@@ -908,7 +909,7 @@ func (c *LongConnMgr) doPushMsg(ctx context.Context, wsResp GeneralWsResp) error
 	if err != nil {
 		return err
 	}
-	log.ZDebug(ctx, "recv push msg", "msgNum", len(msg.Msgs), "notificationNum", len(msg.NotificationMsgs), "msg", &msg)
+	log.ZDebug(ctx, "recv push msg", "msgNum", len(msg.Msgs), "notificationNum", len(msg.NotificationMsgs), "msg", logValue(&msg))
 	c.mb.Enqueue(ctx, &msg)
 	return nil
 }
@@ -935,7 +936,7 @@ func (c *LongConnMgr) doBatch(ctxs []context.Context, msg *sdkws.PushMessages) {
 		ctx = mcontext.SetOperationID(ctxs[0], string(data))
 	}
 	if err := common.DispatchPushMsg(ctx, msg, c.pushMsgAndMaxSeqCh); err != nil {
-		log.ZError(ctx, "doBatch DispatchPushMsg", err, "msg", msg)
+		log.ZError(ctx, "doBatch DispatchPushMsg", err, "msg", logValue(msg))
 	}
 }
 

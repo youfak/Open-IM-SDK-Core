@@ -227,7 +227,7 @@ func (c *Conversation) fetchAndMergeMissingMessages(ctx context.Context, convers
 	err := c.SendReqWaitResp(ctx, &getSeqMessageReq, constant.PullMsgBySeqList, &getSeqMessageResp)
 	if err != nil {
 		errHandle(seqList, list, err, messageListCallback)
-		log.ZWarn(ctx, "pull SendReqWaitResp failed", err, "req")
+		log.ZWarn(ctx, "pull SendReqWaitResp failed", err, "req", logPullRequest(&getSeqMessageReq))
 	} else {
 		log.ZDebug(ctx, "syncMsgFromServerSplit pull msg", "resp", logPullResponse(&getSeqMessageResp))
 		if getSeqMessageResp.Msgs == nil {

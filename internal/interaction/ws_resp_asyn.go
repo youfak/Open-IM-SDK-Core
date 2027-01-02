@@ -77,7 +77,7 @@ func (u *WsRespAsyn) AddChByIncr(msgIncr string) chan *GeneralWsResp {
 	ch := make(chan *GeneralWsResp, 1)
 	_, ok := u.wsNotification[msgIncr]
 	if ok {
-		log.ZError(context.Background(), "Repeat failed", nil, msgIncr)
+		log.ZError(context.Background(), "Repeat failed", nil, "msgIncr", msgIncr)
 	}
 	u.wsNotification[msgIncr] = ch
 	return ch
@@ -128,7 +128,7 @@ func (u *WsRespAsyn) NotifyResp(ctx context.Context, wsResp GeneralWsResp) error
 	for {
 		err := u.notifyCh(ch, &wsResp, 1)
 		if err != nil {
-			log.ZWarn(ctx, "TriggerCmdNewMsgCome failed ", err, "ch", ch, "wsResp", wsResp)
+			log.ZWarn(ctx, "TriggerCmdNewMsgCome failed ", err, "ch", ch, "wsResp", logWsResp(wsResp))
 			continue
 
 		}

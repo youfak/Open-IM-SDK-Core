@@ -199,25 +199,25 @@ func (m *MsgSyncer) getSeqsNeedSync(syncedMaxSeq, maxSeq int64) []int64 {
 func (m *MsgSyncer) handlePushMsgAndEvent(cmd common.Cmd2Value) {
 	switch cmd.Cmd {
 	case constant.CmdConnSuccesss:
-		log.ZInfo(cmd.Ctx, "recv long conn mgr connected", "cmd", cmd.Cmd, "value", cmd.Value)
+		log.ZInfo(cmd.Ctx, "recv long conn mgr connected", "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 		if m.startSync() {
 			m.doConnected(cmd.Ctx)
 		} else {
-			log.ZWarn(cmd.Ctx, "syncing, ignore connected event", nil, "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZWarn(cmd.Ctx, "syncing, ignore connected event", nil, "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 		}
 	case constant.CmdWakeUpDataSync:
-		log.ZInfo(cmd.Ctx, "app wake up, start sync msgs", "cmd", cmd.Cmd, "value", cmd.Value)
+		log.ZInfo(cmd.Ctx, "app wake up, start sync msgs", "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 		if m.startSync() {
 			m.doWakeupDataSync(cmd.Ctx)
 		} else {
-			log.ZWarn(cmd.Ctx, "syncing, ignore wake up event", nil, "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZWarn(cmd.Ctx, "syncing, ignore wake up event", nil, "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 		}
 	case constant.CmdIMMessageSync:
 		if conversationIDs, ok := cmd.Value.([]string); ok {
-			log.ZInfo(cmd.Ctx, "manual trigger IM message synchronization", "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZInfo(cmd.Ctx, "manual trigger IM message synchronization", "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 			m.doIMMessageSync(cmd.Ctx, conversationIDs)
 		} else {
-			log.ZWarn(cmd.Ctx, "invalid value type for IMMessageSync", nil, "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZWarn(cmd.Ctx, "invalid value type for IMMessageSync", nil, "cmd", cmd.Cmd, "value", logValue(cmd.Value))
 		}
 
 	case constant.CmdPushMsg:
@@ -377,7 +377,7 @@ func (m *MsgSyncer) startSync() bool {
 }
 
 func (m *MsgSyncer) doPushMsg(ctx context.Context, push *sdkws.PushMessages) {
-	log.ZDebug(ctx, "push msgs", "push", push, "syncedMaxSeqs", m.syncedMaxSeqs)
+	log.ZDebug(ctx, "push msgs", "push", logValue(push), "syncedMaxSeqs", m.syncedMaxSeqs)
 	m.pushTriggerAndSync(ctx, push.Msgs, m.triggerConversation)
 	m.pushTriggerAndSync(ctx, push.NotificationMsgs, m.triggerNotification)
 }
@@ -414,7 +414,7 @@ func (m *MsgSyncer) pushTriggerAndSync(ctx context.Context, pushMessages map[str
 
 		expectedLast := m.syncedMaxSeqs[conversationID] + int64(len(storageMsgs))
 		if lastSeq == expectedLast {
-			log.ZDebug(ctx, "trigger msgs", "conversationID", conversationID, "msgs", storageMsgs)
+			log.ZDebug(ctx, "trigger msgs", "conversationID", conversationID, "msgs", logValue(storageMsgs))
 			res[conversationID] = &sdkws.PullMsgs{Msgs: storageMsgs}
 			m.syncedMaxSeqs[conversationID] = lastSeq
 		} else if lastSeq > m.syncedMaxSeqs[conversationID] {
@@ -456,7 +456,7 @@ func (m *MsgSyncer) doConnected(ctx context.Context) {
 
 		err = m.longConnMgr.SendReqWaitResp(ctx, &sdkws.GetMaxSeqReq{UserID: m.loginUserID}, constant.GetNewestSeq, &resp)
 		if err == nil {
-			log.ZDebug(ctx, "get max seq success", "resp", resp.MaxSeqs)
+			log.ZDebug(ctx, "get max seq success", "resp", logValue(resp.MaxSeqs))
 			break
 		}
 
@@ -484,7 +484,7 @@ func (m *MsgSyncer) doWakeupDataSync(ctx context.Context) {
 		log.ZError(ctx, "get max seq error", err)
 		return
 	} else {
-		log.ZDebug(ctx, "get max seq success", "resp", resp.MaxSeqs)
+		log.ZDebug(ctx, "get max seq success", "resp", logValue(resp.MaxSeqs))
 	}
 	m.compareSeqsAndBatchSync(ctx, resp.MaxSeqs, defaultPullNums)
 }
@@ -498,7 +498,7 @@ func (m *MsgSyncer) doIMMessageSync(ctx context.Context, conversationIDs []strin
 		log.ZWarn(ctx, "GetConvMaxReadSeq SendReqWaitResp err", err)
 		return
 	} else {
-		log.ZDebug(ctx, "GetConvMaxReadSeq SendReqWaitResp success", "resp", resp.Seqs)
+		log.ZDebug(ctx, "GetConvMaxReadSeq SendReqWaitResp success", "resp", logValue(resp.Seqs))
 	}
 	maxSeqMap := make(map[string]int64)
 	for conversationID, seqs := range resp.Seqs {
@@ -792,12 +792,12 @@ func (m *MsgSyncer) triggerConversation(ctx context.Context, msgs map[string]*sd
 	if len(msgs) > 0 {
 		err := common.DispatchNewMessage(ctx, sdk_struct.CmdNewMsgComeToConversation{Msgs: msgs}, m.conversationEventQueue)
 		if err != nil {
-			log.ZError(ctx, "triggerCmdNewMsgCome err", err, "msgs", msgs)
+			log.ZError(ctx, "triggerCmdNewMsgCome err", err, "msgs", logValue(msgs))
 		}
-		log.ZDebug(ctx, "triggerConversation", "msgs", msgs)
+		log.ZDebug(ctx, "triggerConversation", "msgs", logValue(msgs))
 		return err
 	} else {
-		log.ZDebug(ctx, "triggerConversation is nil", "msgs", msgs)
+		log.ZDebug(ctx, "triggerConversation is nil", "msgs", logValue(msgs))
 	}
 	return nil
 }
@@ -810,7 +810,7 @@ func (m *MsgSyncer) triggerReinstallConversation(ctx context.Context, msgs map[s
 			Total: total,
 		}, m.conversationEventQueue)
 		if err != nil {
-			log.ZError(ctx, "DispatchMsgSyncInReinstall err", err, "msgs", msgs)
+			log.ZError(ctx, "DispatchMsgSyncInReinstall err", err, "msgs", logValue(msgs))
 		}
 		log.ZDebug(ctx, "triggerReinstallConversation", "length", len(msgs))
 		return err
@@ -824,7 +824,7 @@ func (m *MsgSyncer) triggerNotification(ctx context.Context, msgs map[string]*sd
 	if len(msgs) > 0 {
 		common.DispatchNotification(ctx, sdk_struct.CmdNewMsgComeToConversation{Msgs: msgs}, m.conversationEventQueue)
 	} else {
-		log.ZDebug(ctx, "triggerNotification is nil", "notifications", msgs)
+		log.ZDebug(ctx, "triggerNotification is nil", "notifications", logValue(msgs))
 	}
 	return nil
 

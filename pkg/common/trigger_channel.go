@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/logview"
 	"github.com/openimsdk/openim-sdk-core/v3/sdk_struct"
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/log"
@@ -148,10 +149,10 @@ func sendCmdToChan(ch chan<- Cmd2Value, value Cmd2Value, timeout time.Duration) 
 	defer timer.Stop()
 	select {
 	case ch <- value:
-		log.ZInfo(value.Ctx, "sendCmd channel success", "caller", value.Caller, "cmd", value.Cmd, "value", value.Value)
+		log.ZInfo(value.Ctx, "sendCmd channel success", "caller", value.Caller, "cmd", value.Cmd, "value", logview.Value(value.Value))
 		return nil
 	case <-timer.C:
-		log.ZError(value.Ctx, "sendCmd channel timeout", ErrTimeout, "caller", value.Caller, "cmd", value.Cmd, "value", value.Value)
+		log.ZError(value.Ctx, "sendCmd channel timeout", ErrTimeout, "caller", value.Caller, "cmd", value.Cmd, "value", logview.Value(value.Value))
 		return ErrTimeout
 	}
 }
@@ -182,9 +183,9 @@ func DoListener(ctx context.Context, li goroutine) {
 	for {
 		select {
 		case cmd := <-li.GetCh():
-			log.ZInfo(cmd.Ctx, "recv cmd", "caller", cmd.Caller, "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZInfo(cmd.Ctx, "recv cmd", "caller", cmd.Caller, "cmd", cmd.Cmd, "value", logview.Value(cmd.Value))
 			li.Work(cmd)
-			log.ZInfo(cmd.Ctx, "done cmd", "caller", cmd.Caller, "cmd", cmd.Cmd, "value", cmd.Value)
+			log.ZInfo(cmd.Ctx, "done cmd", "caller", cmd.Caller, "cmd", cmd.Cmd, "value", logview.Value(cmd.Value))
 		case <-ctx.Done():
 			log.ZInfo(ctx, "conversation done sdk logout.....")
 			return
