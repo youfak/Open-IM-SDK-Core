@@ -303,10 +303,19 @@ func (d *Downloader) Download(ctx context.Context, req DownloadRequest) (*Downlo
 	if err != nil {
 		return nil, fmt.Errorf("e2eeattachment: the container cannot be opened: %w", err)
 	}
+	// A failed download still holds a native stream until the opener is
+	// closed, so every path below releases it exactly once: an opener that
+	// was never closed would leak a native handle for the lifetime of the
+	// process.
+	closed := false
 	abandon := func() {
-		// A failed opener still holds a native stream until it is closed.
+		if closed {
+			return
+		}
+		closed = true
 		_ = opener.Close()
 	}
+	defer abandon()
 
 	buf := make([]byte, downloadBufferSize)
 	for {
@@ -334,6 +343,7 @@ func (d *Downloader) Download(ctx context.Context, req DownloadRequest) (*Downlo
 		abandon()
 		return nil, errors.New("e2eeattachment: the ciphertext is shorter than declared")
 	}
+	closed = true
 	if err := opener.Close(); err != nil {
 		return nil, fmt.Errorf("e2eeattachment: the container cannot be opened: %w", err)
 	}
