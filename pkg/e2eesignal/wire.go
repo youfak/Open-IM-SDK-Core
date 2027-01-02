@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eepush"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 	"github.com/openimsdk/protocol/sdkws"
 )
@@ -15,6 +16,8 @@ import (
 //
 //   - a message that carries an envelope must never carry a plaintext body, so
 //     attaching one clears the content field;
+//   - it must never carry the text an application wrote for a push
+//     notification either, so attaching one removes that text;
 //   - the wire identity of the message must agree with the envelope, and a
 //     message that already carries an envelope is never silently replaced.
 //
@@ -49,6 +52,9 @@ func AttachEnvelope(msg *sdkws.MsgData, env *pbe2ee.EncryptedEnvelope) error {
 	msg.E2EeEnvelope = env
 	// A message that carries an envelope must never carry a plaintext body.
 	msg.Content = nil
+	// It must never carry the text an application wrote for a push
+	// notification either.
+	msg.OfflinePushInfo = e2eepush.Sanitized(msg.OfflinePushInfo)
 	return nil
 }
 

@@ -92,6 +92,9 @@ func (c *Conversation) SendMLSControlMessage(ctx context.Context, conversationID
 // installed sender replaces the long connection, so that what leaves this
 // process can be observed without a connection.
 func (c *Conversation) deliverControl(ctx context.Context, ws *sdkws.MsgData) error {
+	if err := refusePushTextWhenSealed(ws); err != nil {
+		return err
+	}
 	c.controlSenderMu.RLock()
 	sender := c.controlSender
 	c.controlSenderMu.RUnlock()

@@ -727,6 +727,9 @@ func (c *Conversation) sendMessageToServer(ctx context.Context, s *sdk_struct.Ms
 }
 
 func (c *Conversation) sendMsg(ctx context.Context, s *sdk_struct.MsgStruct, wsMsgData *sdkws.MsgData, sendMsgResp *msg.SendMsgResp) error {
+	if err := refusePushTextWhenSealed(wsMsgData); err != nil {
+		return err
+	}
 	if sendMsgResp == nil {
 		sendMsgResp = &msg.SendMsgResp{}
 	}

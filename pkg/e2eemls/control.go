@@ -7,6 +7,7 @@ import (
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/crypto"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eepush"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 	"github.com/openimsdk/protocol/sdkws"
 )
@@ -233,5 +234,8 @@ func AttachControlEnvelope(msg *sdkws.MsgData, env *pbe2ee.EncryptedEnvelope) er
 	msg.E2EeEnvelope = env
 	// A message that carries an envelope must never carry a plaintext body.
 	msg.Content = nil
+	// It must never carry the text an application wrote for a push
+	// notification either.
+	msg.OfflinePushInfo = e2eepush.Sanitized(msg.OfflinePushInfo)
 	return nil
 }

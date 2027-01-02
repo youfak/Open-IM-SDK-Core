@@ -1,0 +1,82 @@
+package e2eepush
+
+import (
+	"testing"
+
+	"github.com/openimsdk/protocol/sdkws"
+)
+
+// The push information of one message.
+//
+// An application hands the SDK the text a push notification carries. The
+// server turns that text into the notification it sends through APNs, FCM,
+// JPush and Getui and stores it next to the message, so on a message that
+// carries an encrypted envelope the text must not leave this device.
+
+func callerPushInfo() *sdkws.OfflinePushInfo {
+	return &sdkws.OfflinePushInfo{
+		Title:         "alice",
+		Desc:          "the body of the message",
+		Ex:            "an extension the application wrote",
+		SignalInfo:    "a signal payload the application wrote",
+		IOSPushSound:  "ding.caf",
+		IOSBadgeCount: true,
+	}
+}
+
+func TestSanitizedRemovesTheTextAndKeepsTheOptions(t *testing.T) {
+	got := Sanitized(callerPushInfo())
+
+	if got == nil {
+		t.Fatal("Sanitized must return push information, not nothing")
+	}
+	if got.Title != "" || got.Desc != "" || got.Ex != "" || got.SignalInfo != "" {
+		t.Fatalf("the text an application provided survived: title=%q desc=%q ex=%q signalInfo=%q",
+			got.Title, got.Desc, got.Ex, got.SignalInfo)
+	}
+	if got.IOSPushSound != "ding.caf" || !got.IOSBadgeCount {
+		t.Fatalf("the push options were lost: sound=%q badge=%v", got.IOSPushSound, got.IOSBadgeCount)
+	}
+}
+
+func TestSanitizedLeavesThePushInformationOfTheCallerUntouched(t *testing.T) {
+	info := callerPushInfo()
+
+	Sanitized(info)
+
+	if info.Title != "alice" || info.Desc != "the body of the message" ||
+		info.Ex != "an extension the application wrote" ||
+		info.SignalInfo != "a signal payload the application wrote" {
+		t.Fatalf("the push information of the caller was rewritten: %+v", info)
+	}
+}
+
+func TestSanitizedOfNothingIsNothing(t *testing.T) {
+	if got := Sanitized(nil); got != nil {
+		t.Fatalf("Sanitized(nil) = %v, want nil", got)
+	}
+}
+
+func TestHasTextReportsWhatAnApplicationWrote(t *testing.T) {
+	if !HasText(callerPushInfo()) {
+		t.Fatal("push information that carries text must be reported")
+	}
+	if HasText(nil) {
+		t.Fatal("no push information carries no text")
+	}
+	if HasText(&sdkws.OfflinePushInfo{IOSPushSound: "ding.caf", IOSBadgeCount: true}) {
+		t.Fatal("push options carry no text")
+	}
+	for name, mutate := range map[string]func(*sdkws.OfflinePushInfo){
+		"title":      func(p *sdkws.OfflinePushInfo) { p.Title = "x" },
+		"desc":       func(p *sdkws.OfflinePushInfo) { p.Desc = "x" },
+		"ex":         func(p *sdkws.OfflinePushInfo) { p.Ex = "x" },
+		"signalInfo": func(p *sdkws.OfflinePushInfo) { p.SignalInfo = "x" },
+	} {
+		p := &sdkws.OfflinePushInfo{IOSPushSound: "ding.caf"}
+		mutate(p)
+		if !HasText(p) {
+			t.Fatalf("%s must be reported as text", name)
+		}
+	}
+}
