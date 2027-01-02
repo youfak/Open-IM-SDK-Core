@@ -85,6 +85,9 @@ type Session struct {
 	// attachmentSecret keeps the secrets of the encrypted attachments of this
 	// device, in the same protected storage.
 	attachmentSecret *attachmentsecret.Store
+	// peerDevices keeps what this device last saw an account publish, in the
+	// same protected storage.
+	peerDevices *identity.PeerDeviceStore
 }
 
 // openStorage returns the secure store of cfg: the injected one, or the
@@ -203,6 +206,16 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		_ = manager.Close()
 		return nil, fmt.Errorf("deviceenroll: device trust client: %w", err)
 	}
+	// What this device last saw an account publish has to survive a restart,
+	// otherwise every run would build a fresh baseline over a change it already
+	// knew about, so it lives in the same protected storage and a store that
+	// cannot be built fails the session.
+	peerDevices, err := identity.NewPeerDeviceStore(storage, cfg.AccountID, id.DeviceID().String())
+	if err != nil {
+		_ = id.Close()
+		_ = manager.Close()
+		return nil, fmt.Errorf("deviceenroll: peer device store: %w", err)
+	}
 	return &Session{
 		cfg:              cfg,
 		manager:          manager,
@@ -213,6 +226,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		mlsState:         mlsState,
 		pendingChange:    pendingChange,
 		attachmentSecret: attachmentSecret,
+		peerDevices:      peerDevices,
 	}, nil
 }
 

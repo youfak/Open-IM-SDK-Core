@@ -173,6 +173,10 @@ func (u *UserContext) installSignalEngine(reqCtx context.Context, cipherSuite st
 	engine, err := e2eesignal.NewEngine(provider, session.Client(), e2eesignal.Config{
 		Local:       crypto.LocalContext{UserID: local.UserID, DeviceID: local.DeviceID},
 		CipherSuite: cipherSuite,
+		// What this device last saw a peer publish is kept in the protected
+		// storage of this installation, so a change it already knew about is
+		// still known after a restart.
+		PeerDevices: session.PeerDeviceStore(),
 	})
 	if err != nil {
 		_ = provider.Close()
