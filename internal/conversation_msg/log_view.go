@@ -260,6 +260,43 @@ func logUpdateConNode(node common.UpdateConNode) any {
 	}
 }
 
+// cmdNewMsgComeLogView is what a log may carry about a batch of incoming
+// messages: how many conversations and messages it holds, never the messages
+// themselves.
+type cmdNewMsgComeLogView struct {
+	ConversationCount int
+	MessageCount      int
+	SyncFlag          int
+}
+
+func logCmdNewMsgCome(v sdk_struct.CmdNewMsgComeToConversation) any {
+	view := cmdNewMsgComeLogView{ConversationCount: len(v.Msgs), SyncFlag: v.SyncFlag}
+	for _, pulled := range v.Msgs {
+		if pulled != nil {
+			view.MessageCount += len(pulled.Msgs)
+		}
+	}
+	return view
+}
+
+// cmdMsgSyncLogView is what a log may carry about a batch of messages that
+// arrive while the application is installed again.
+type cmdMsgSyncLogView struct {
+	ConversationCount int
+	MessageCount      int
+	Total             int
+}
+
+func logCmdMsgSync(v sdk_struct.CmdMsgSyncInReinstall) any {
+	view := cmdMsgSyncLogView{ConversationCount: len(v.Msgs), Total: v.Total}
+	for _, pulled := range v.Msgs {
+		if pulled != nil {
+			view.MessageCount += len(pulled.Msgs)
+		}
+	}
+	return view
+}
+
 // typeNameLogView is what a log may carry about a value this package has no
 // view for: its type, and nothing else.
 type typeNameLogView struct {
@@ -294,6 +331,20 @@ func logValue(v any) any {
 			views = append(views, logMessageStruct(m))
 		}
 		return views
+	case sdk_struct.CmdNewMsgComeToConversation:
+		return logCmdNewMsgCome(t)
+	case *sdk_struct.CmdNewMsgComeToConversation:
+		if t == nil {
+			return nil
+		}
+		return logCmdNewMsgCome(*t)
+	case sdk_struct.CmdMsgSyncInReinstall:
+		return logCmdMsgSync(t)
+	case *sdk_struct.CmdMsgSyncInReinstall:
+		if t == nil {
+			return nil
+		}
+		return logCmdMsgSync(*t)
 	case model_struct.LocalChatLog:
 		return logChatLog(&t)
 	case *model_struct.LocalChatLog:

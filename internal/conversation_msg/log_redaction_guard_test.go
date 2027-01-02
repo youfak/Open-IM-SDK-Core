@@ -22,7 +22,7 @@ var guardedLogKeys = map[string]bool{
 	"chatLog": true, "chat Log content": true, "tips": true,
 	"before": true, "after": true, "data": true, "lc": true, "st": true,
 	"cLists": true, "missingMessages": true, "streamElem": true, "dbMsg": true,
-	"req": true, "resp": true, "messageContent": true,
+	"req": true, "resp": true, "messageContent": true, "value": true,
 	"localMessage.AttachedInfo": true, "v": true, "s": true,
 	"conversations": true, "conversationsArgs": true, "node": true, "args": true,
 	"local conversation": true, "generated c map": true, "conversion": true,

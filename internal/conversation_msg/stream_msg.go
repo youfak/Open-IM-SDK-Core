@@ -22,10 +22,18 @@ import (
 const maxStreamLastTriggerLength = 200
 
 func (c *Conversation) doStreamMsgNotification(ctx context.Context, msg *sdkws.MsgData) error {
+	if err := c.refuseServerRewriteWhenEncrypted(); err != nil {
+		log.ZWarn(ctx, "a stream notification was refused", err, "msg", logWireMessage(msg))
+		return err
+	}
 	return c.streamHandler.doStreamMsgNotification(ctx, msg)
 }
 
 func (c *Conversation) doModifyMessage(ctx context.Context, msg *sdkws.MsgData) error {
+	if err := c.refuseServerRewriteWhenEncrypted(); err != nil {
+		log.ZWarn(ctx, "a modify notification was refused", err, "msg", logWireMessage(msg))
+		return err
+	}
 	var tips sdkws.ModifyMsgTips
 	if err := utils.UnmarshalNotificationElem(msg.Content, &tips); err != nil {
 		return err

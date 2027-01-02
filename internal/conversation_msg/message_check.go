@@ -434,12 +434,17 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 		}
 		processedMsgIDs := make(map[string]*model_struct.LocalChatLog, len(msgs.Msgs))
 		localMessagesMap := datautil.SliceToMap(localMessages, func(msg *model_struct.LocalChatLog) string { return msg.ClientMsgID })
+		// A message the boundary refused must not stay in the pull result:
+		// the caller hands that result to the application as the history of
+		// the conversation.
+		accepted := make([]*sdkws.MsgData, 0, len(msgs.Msgs))
 		for _, v := range msgs.Msgs {
 			in := c.openInbound(ctx, conversationID, v)
 			if in.Skip {
 				logInboundSkip(ctx, conversationID, v, in)
 				continue
 			}
+			accepted = append(accepted, v)
 			log.ZDebug(ctx, "msg detail", "msg", logWireMessage(v), "conversationID", conversationID)
 			//When the message has been marked and deleted by the cloud, it is directly inserted locally
 			//without any conversation and message update.
@@ -495,6 +500,7 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 			}
 			processedMsgIDs[msg.ClientMsgID] = msg
 		}
+		msgs.Msgs = accepted
 		timeNow := time.Now()
 		insertMsg[conversationID] = append(insertMessage, c.faceURLAndNicknameHandle(ctx, selfInsertMessage, othersInsertMessage, conversationID)...)
 		updateMsg[conversationID] = updateMessage

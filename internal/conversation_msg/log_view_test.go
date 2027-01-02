@@ -164,6 +164,20 @@ func TestLogValueNeverRendersABody(t *testing.T) {
 			identifier: "Length",
 		},
 		{
+			name: "a batch of incoming messages",
+			value: sdk_struct.CmdNewMsgComeToConversation{Msgs: map[string]*sdkws.PullMsgs{
+				"conv-11": {Msgs: []*sdkws.MsgData{{ClientMsgID: "client-12", Content: []byte(canaryBody)}}},
+			}},
+			identifier: "ConversationCount",
+		},
+		{
+			name: "a batch of messages of an install again",
+			value: sdk_struct.CmdMsgSyncInReinstall{Msgs: map[string]*sdkws.PullMsgs{
+				"conv-12": {Msgs: []*sdkws.MsgData{{ClientMsgID: "client-13", Content: []byte(canaryBody)}}},
+			}},
+			identifier: "ConversationCount",
+		},
+		{
 			name:       "a type this package does not know",
 			value:      unknownType{Content: canaryBody, Seq: 3},
 			identifier: "conversation_msg.unknownType",

@@ -733,19 +733,37 @@ func (c *Conversation) sendMsg(ctx context.Context, s *sdk_struct.MsgStruct, wsM
 	if err := c.LongConnMgr.SendReqWaitResp(ctx, wsMsgData, constant.SendMsg, sendMsgResp); err != nil {
 		return err
 	}
-	if sendMsgResp.Modify == nil {
+	return c.applySendResponse(ctx, s, wsMsgData, sendMsgResp)
+}
+
+// applySendResponse records what the server answered for a message this
+// device sent.
+//
+// A server may answer with a message it rewrote. While end-to-end encryption
+// is active it must not: the record of an encrypted message is what this
+// device sealed, and the server holds no key that would let it produce a body
+// of its own. The rewrite is dropped and the record keeps the identifiers the
+// answer carries.
+func (c *Conversation) applySendResponse(ctx context.Context, s *sdk_struct.MsgStruct, wsMsgData *sdkws.MsgData, sendMsgResp *msg.SendMsgResp) error {
+	modify := sendMsgResp.Modify
+	if modify != nil && c.E2EEPolicy().active() {
+		log.ZWarn(ctx, "the rewrite of a sent message by the server was not applied", nil,
+			"before", logWireMessage(wsMsgData), "after", logWireMessage(modify))
+		modify = nil
+	}
+	if modify == nil {
 		s.SendTime = sendMsgResp.SendTime
 		s.Status = constant.MsgStatusSendSuccess
 		s.ServerMsgID = sendMsgResp.ServerMsgID
-	} else {
-		log.ZDebug(ctx, "the sent message was modified by the server", "before", logWireMessage(wsMsgData), "after", logWireMessage(sendMsgResp.Modify))
-		chatLog := MsgDataToLocalChatLog(sendMsgResp.Modify)
-		*s = *LocalChatLogToMsgStruct(chatLog)
-		s.Status = constant.MsgStatusSendSuccess
-		conversationID := utils.GetConversationIDByMsg(s)
-		if err := c.db.UpdateMessage(ctx, conversationID, chatLog); err != nil {
-			log.ZError(ctx, "update modify message", err, "conversationID", conversationID, "chatLog", logChatLog(chatLog))
-		}
+		return nil
+	}
+	log.ZDebug(ctx, "the sent message was modified by the server", "before", logWireMessage(wsMsgData), "after", logWireMessage(modify))
+	chatLog := MsgDataToLocalChatLog(modify)
+	*s = *LocalChatLogToMsgStruct(chatLog)
+	s.Status = constant.MsgStatusSendSuccess
+	conversationID := utils.GetConversationIDByMsg(s)
+	if err := c.db.UpdateMessage(ctx, conversationID, chatLog); err != nil {
+		log.ZError(ctx, "update modify message", err, "conversationID", conversationID, "chatLog", logChatLog(chatLog))
 	}
 	return nil
 }
