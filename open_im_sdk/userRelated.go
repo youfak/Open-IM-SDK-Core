@@ -174,6 +174,11 @@ type UserContext struct {
 	mlsUpkeepMu     sync.Mutex
 	mlsUpkeepRunner *mlsKeyPackageUpkeep
 
+	// mlsReconcileMu guards the upkeep that reconciles the groups of this
+	// device with the membership the server lists.
+	mlsReconcileMu     sync.Mutex
+	mlsReconcileRunner *mlsReconciliationUpkeep
+
 	// e2eeMu guards the observed end-to-end encryption state of this session.
 	e2eeMu     sync.Mutex
 	e2eeStatus E2EEStatus

@@ -299,6 +299,7 @@ func (u *UserContext) stopMLSKeyPackageUpkeep() {
 // established. It returns at once: the upkeep runs on a goroutine of its own.
 func (u *UserContext) onLongConnConnected() {
 	u.triggerMLSKeyPackageUpkeep()
+	u.triggerMLSReconciliation()
 }
 
 // ensureMLSKeyPackagesForUpkeep is what one run of the upkeep asks of this

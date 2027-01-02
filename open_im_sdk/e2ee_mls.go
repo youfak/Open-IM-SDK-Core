@@ -119,6 +119,7 @@ func (u *UserContext) EnableMLSE2EE(ctx context.Context) error {
 		}
 		u.installMLSEngine(engine)
 		u.startMLSKeyPackageUpkeep()
+		u.startMLSReconciliation()
 		return nil
 	}
 
@@ -140,6 +141,7 @@ func (u *UserContext) EnableMLSE2EE(ctx context.Context) error {
 
 	u.installMLSEngine(engine)
 	u.startMLSKeyPackageUpkeep()
+	u.startMLSReconciliation()
 	log.ZDebug(reqCtx, "mls end-to-end encryption enabled",
 		"deviceID", session.DeviceID(), "cipherSuite", e2eemls.CipherSuite)
 	return nil
@@ -220,6 +222,7 @@ func (u *UserContext) restoreMLSEngine(reqCtx context.Context) error {
 	u.mlsMu.Unlock()
 	u.installMLSEngine(engine)
 	u.startMLSKeyPackageUpkeep()
+	u.startMLSReconciliation()
 	log.ZDebug(reqCtx, "mls end-to-end encryption restored",
 		"deviceID", session.DeviceID(), "cipherSuite", e2eemls.CipherSuite)
 	return nil
@@ -362,6 +365,7 @@ func (u *UserContext) closeMLSEngine(ctx context.Context) {
 	// The upkeep ends before the device is closed, so that no run can reach
 	// a device that is being closed.
 	u.stopMLSKeyPackageUpkeep()
+	u.stopMLSReconciliation()
 	u.mlsMu.Lock()
 	engine := u.mlsEngine
 	u.mlsEngine, u.mlsDevice = nil, nil
