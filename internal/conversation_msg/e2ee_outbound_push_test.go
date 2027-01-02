@@ -85,6 +85,9 @@ func TestAnEncryptedMessageWithOnlyPushOptionsIsStillSent(t *testing.T) {
 	if errors.Is(out.err, ErrE2EEPushTextRefused) {
 		t.Fatalf("push options carry no text and must not be refused: %v", out.err)
 	}
+	if !out.reached {
+		t.Fatalf("the message was not handed to the transport: %v", out.err)
+	}
 }
 
 // A message without an envelope keeps its push text: the guard must not

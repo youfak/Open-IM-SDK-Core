@@ -64,6 +64,13 @@ func (c *Conversation) doModifyMessage(ctx context.Context, msg *sdkws.MsgData) 
 }
 
 func (c *Conversation) handlerStreamTimeout(ctx context.Context, msgs []*sdk_struct.MsgStruct) {
+	// The server completes a streaming message with packets it wrote
+	// itself. While end-to-end encryption is active this device must not
+	// ask for them.
+	if err := c.refuseServerRewriteWhenEncrypted(); err != nil {
+		log.ZWarn(ctx, "a stream sync was refused", err)
+		return
+	}
 	for _, msg := range msgs {
 		if msg.ContentType != constant.Stream {
 			continue
@@ -209,6 +216,13 @@ func (x *streamHandler) tryAsyncSync(ctx context.Context, conversationID string,
 }
 
 func (x *streamHandler) doTips(ctx context.Context, tips *sdkws.StreamMsgTips, isApiSync bool) error {
+	// Every path that merges packets of the server into a stored message
+	// ends here: the notification, the answer of GetStreamMsg and the
+	// follow-up sync that answer asks for.
+	if err := x.c.refuseServerRewriteWhenEncrypted(); err != nil {
+		log.ZWarn(ctx, "the stream packets of the server were refused", err, "tips", logStreamTips(tips))
+		return err
+	}
 	x.lock.Lock()
 	defer x.lock.Unlock()
 	sp, err := x.getMsg(ctx, tips.ConversationID, tips.ClientMsgID)
