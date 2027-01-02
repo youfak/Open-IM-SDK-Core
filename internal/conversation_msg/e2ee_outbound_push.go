@@ -16,7 +16,8 @@ import (
 // of the two can put it back on the wire.
 
 // ErrE2EEPushTextRefused means a message that carries an encrypted envelope
-// still carried push text when it reached the transport. It is not sent.
+// still carried push text or a push field this build does not know when it
+// reached the transport. It is not sent.
 var ErrE2EEPushTextRefused = errors.New("conversation_msg: an encrypted message carries push text")
 
 // refusePushTextWhenSealed refuses a message that carries an envelope and the
@@ -27,6 +28,10 @@ func refusePushTextWhenSealed(ws *sdkws.MsgData) error {
 	}
 	if e2eepush.HasText(ws.OfflinePushInfo) {
 		return fmt.Errorf("%w: message %q", ErrE2EEPushTextRefused, ws.ClientMsgID)
+	}
+	if e2eepush.HasUnknownFields(ws.OfflinePushInfo) {
+		return fmt.Errorf("%w: message %q carries a push field this build does not know",
+			ErrE2EEPushTextRefused, ws.ClientMsgID)
 	}
 	return nil
 }

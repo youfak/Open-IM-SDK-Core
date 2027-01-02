@@ -143,3 +143,33 @@ func TestSanitizedDropsTheFieldsThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("the result still carries %q on the wire: %x", body, wire)
 	}
 }
+
+// TestHasUnknownFieldsReportsAFieldThisBuildDoesNotKnow pins the second half
+// of the last hop: a payload can carry a field this build does not know and
+// no text this build knows, so HasText alone cannot decide it.
+func TestHasUnknownFieldsReportsAFieldThisBuildDoesNotKnow(t *testing.T) {
+	if HasUnknownFields(nil) {
+		t.Fatal("no push information carries no unknown field")
+	}
+	if HasUnknownFields(callerPushInfo()) {
+		t.Fatal("push information this build knows carries no unknown field")
+	}
+
+	raw, err := proto.Marshal(&sdkws.OfflinePushInfo{IOSPushSound: "ding.caf"})
+	if err != nil {
+		t.Fatalf("marshal the known fields: %v", err)
+	}
+	raw = protowire.AppendTag(raw, 99, protowire.BytesType)
+	raw = protowire.AppendBytes(raw, []byte("a body a newer build wrote"))
+	var info sdkws.OfflinePushInfo
+	if err := proto.Unmarshal(raw, &info); err != nil {
+		t.Fatalf("unmarshal the fixture: %v", err)
+	}
+
+	if !HasUnknownFields(&info) {
+		t.Fatal("a field this build does not know must be reported")
+	}
+	if HasText(&info) {
+		t.Fatal("the fixture carries no text this build knows")
+	}
+}

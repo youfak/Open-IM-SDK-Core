@@ -17,9 +17,9 @@
 // fields of the wire message the server needs in order to route it, such as
 // the content type and the message id.
 //
-// HasText reads the four fields it knows and nothing else, so a field a newer
-// build added is not reported by it. Sanitized drops such a field, which is
-// why it never reaches the wire.
+// HasText reads the four fields it knows and nothing else. A field a newer
+// build added is reported by HasUnknownFields instead: Sanitized drops it,
+// and a payload that still carries one is refused at the last hop.
 package e2eepush
 
 import "github.com/openimsdk/protocol/sdkws"
@@ -48,4 +48,17 @@ func HasText(info *sdkws.OfflinePushInfo) bool {
 		return false
 	}
 	return info.Title != "" || info.Desc != "" || info.Ex != "" || info.SignalInfo != ""
+}
+
+// HasUnknownFields reports whether info carries a field this build does not
+// know.
+//
+// Protobuf keeps such a field and writes it back out, so it can carry the body
+// of a message past every check that only knows the fields of this build.
+// Sanitized drops it; a payload that still carries one must not be sent.
+func HasUnknownFields(info *sdkws.OfflinePushInfo) bool {
+	if info == nil {
+		return false
+	}
+	return len(info.ProtoReflect().GetUnknown()) != 0
 }
