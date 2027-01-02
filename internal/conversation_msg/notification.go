@@ -210,13 +210,16 @@ func (c *Conversation) doNotification(ctx context.Context, msg *sdkws.MsgData) e
 }
 
 // doDeviceRevocationNotification asks for a round of reconciliation of the
-// groups of this device.
+// groups of this device, and for an observation of the directory of the
+// account the announcement names when it names another account.
 //
 // The announcement of the server is a trigger and nothing else, so its body is
 // deliberately never read: the round is what reads the authoritative directory
-// and verifies the revocation evidence. A forged, stale or malformed body
-// therefore changes nothing about what this device does, and no device is ever
-// removed because this notification said so.
+// and verifies the revocation evidence, and the observation is what reads the
+// directory of the peer and compares it with the last view this device
+// recorded. A forged, stale or malformed body therefore changes nothing about
+// what this device does, and no device is ever removed because this
+// notification said so.
 func (c *Conversation) doDeviceRevocationNotification(ctx context.Context, msg *sdkws.MsgData) error {
 	if c.deviceRevocationTrigger == nil {
 		// The gap must stay visible: the reconnect trigger and the periodic
@@ -227,7 +230,49 @@ func (c *Conversation) doDeviceRevocationNotification(ctx context.Context, msg *
 	}
 	log.ZDebug(ctx, "the device directory of this account changed; asking for a round of reconciliation")
 	c.deviceRevocationTrigger()
+
+	peerUserID := c.peerAccountOfAnnouncement(msg)
+	if peerUserID == "" {
+		return nil
+	}
+	if c.peerDirectoryObserver == nil {
+		// A change of a peer this device never looks at would stay invisible,
+		// so the missing wiring is reported instead of being swallowed.
+		return errs.New("a device revocation notification named another account but no peer directory observer is wired",
+			"peerUserID", peerUserID).Wrap()
+	}
+	log.ZDebug(ctx, "the device directory of a peer changed; asking for an observation",
+		"peerUserID", peerUserID)
+	if err := c.peerDirectoryObserver(ctx, peerUserID); err != nil {
+		// The cause is kept: a caller that wants to tell an unreadable
+		// directory from a damaged record has to be able to inspect it.
+		return fmt.Errorf("conversation_msg: the directory of peer %s could not be observed: %w",
+			peerUserID, err)
+	}
 	return nil
+}
+
+// peerAccountOfAnnouncement returns the account to observe when the
+// announcement names exactly one account other than this one, and an empty
+// string otherwise.
+//
+// The account comes from the envelope and never from the body: the body of an
+// announcement carries no authority. An envelope that names no account, names
+// this account, or belongs to a group names no peer, and nothing is guessed:
+// observing an account the server never named would report a change this
+// device was never told about.
+func (c *Conversation) peerAccountOfAnnouncement(msg *sdkws.MsgData) string {
+	if msg == nil {
+		return ""
+	}
+	if msg.GetGroupID() != "" {
+		return ""
+	}
+	sendID := msg.GetSendID()
+	if sendID == "" || sendID == c.loginUserID {
+		return ""
+	}
+	return sendID
 }
 
 func (c *Conversation) getConversationLatestMsgClientID(latestMsg string) string {

@@ -46,3 +46,7 @@ func SetCustomBusinessListener(listener open_im_sdk_callback.OnCustomBusinessLis
 func SetMessageKvInfoListener(listener open_im_sdk_callback.OnMessageKvInfoListener) {
 	listenerCall(IMUserContext.SetMessageKvInfoListener, listener)
 }
+
+func SetSecurityListener(listener open_im_sdk_callback.OnSecurityListener) {
+	listenerCall(IMUserContext.SetSecurityListener, listener)
+}

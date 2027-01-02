@@ -76,6 +76,12 @@ func (e *Engine) ObservePeerDirectory(ctx context.Context, peerUserID string) (*
 		return nil, fmt.Errorf("e2eesignal: %w: no peer device store", crypto.ErrNotReady)
 	}
 
+	// One observation at a time, for the whole of it: what was recorded, what
+	// the directory publishes now and what is written back belong to one
+	// step.
+	e.observeMu.Lock()
+	defer e.observeMu.Unlock()
+
 	entries, err := e.directoryEntries(ctx, peerUserID)
 	if err != nil {
 		return nil, err

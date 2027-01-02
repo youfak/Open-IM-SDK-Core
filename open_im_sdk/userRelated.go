@@ -195,6 +195,7 @@ type UserContext struct {
 	signalingListener    open_im_sdk_callback.OnSignalingListener
 	businessListener     open_im_sdk_callback.OnCustomBusinessListener
 	msgKvListener        open_im_sdk_callback.OnMessageKvInfoListener
+	securityListener     open_im_sdk_callback.OnSecurityListener
 
 	//conversationCh chan common.Cmd2Value
 
@@ -249,6 +250,10 @@ func (u *UserContext) BusinessListener() open_im_sdk_callback.OnCustomBusinessLi
 
 func (u *UserContext) MsgKvListener() open_im_sdk_callback.OnMessageKvInfoListener {
 	return u.msgKvListener
+}
+
+func (u *UserContext) SecurityListener() open_im_sdk_callback.OnSecurityListener {
+	return u.securityListener
 }
 
 func (u *UserContext) Exit() {
@@ -316,6 +321,10 @@ func (u *UserContext) SetUserListener(userListener open_im_sdk_callback.OnUserLi
 
 func (u *UserContext) SetCustomBusinessListener(listener open_im_sdk_callback.OnCustomBusinessListener) {
 	u.businessListener = listener
+}
+
+func (u *UserContext) SetSecurityListener(listener open_im_sdk_callback.OnSecurityListener) {
+	u.securityListener = listener
 }
 
 func (u *UserContext) GetLoginUserID() string {
@@ -482,6 +491,16 @@ func (u *UserContext) setListener(ctx context.Context) {
 	// reconciliation, which is what reads the authoritative directory and
 	// verifies the evidence.
 	u.conversation.SetDeviceRevocationTrigger(TriggerMLSReconciliation)
+	// The same announcement may name another account, and then this device
+	// looks at the directory of that account. The observation is what reads
+	// the authoritative directory and compares it with the last view this
+	// device recorded; the announcement itself decides nothing.
+	u.conversation.SetPeerDirectoryObserver(u.observePeerDirectory)
+	// The security events of this session belong to the application, not to
+	// the conversation layer, so the empty listener is installed here.
+	if u.securityListener == nil {
+		u.securityListener = newEmptySecurityListener(ctx)
+	}
 	// The long connection tells this session every time it was established,
 	// so that the one-time KeyPackage inventory of the group engine is
 	// brought up again after this device was away.

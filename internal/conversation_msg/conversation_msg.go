@@ -121,6 +121,10 @@ type Conversation struct {
 	// notificationBarriers holds, per conversation, the sequence of a
 	// destructive notification that could not be applied.
 	notificationBarriers map[string]int64
+
+	// peerDirectoryObserver looks at the device directory of one account this
+	// device talks to. It is nil until it is wired.
+	peerDirectoryObserver func(ctx context.Context, peerUserID string) error
 }
 
 func (c *Conversation) ConversationEventQueue() chan common.Cmd2Value {
@@ -163,6 +167,19 @@ func (c *Conversation) SetBusinessListener(businessListener func() open_im_sdk_c
 // what reads the authoritative directory and verifies the evidence.
 func (c *Conversation) SetDeviceRevocationTrigger(trigger func()) {
 	c.deviceRevocationTrigger = trigger
+}
+
+// SetPeerDirectoryObserver installs the callback that looks at the device
+// directory of one account this device talks to.
+//
+// The callback is called when the server announces that the device directory
+// of that account changed. The announcement carries no authority: the
+// observation is what reads the authoritative directory, and it only reports
+// how the directory differs from the last view this device recorded. An error
+// means the observation could not be carried out, and the recorded view is
+// then incomplete.
+func (c *Conversation) SetPeerDirectoryObserver(observer func(ctx context.Context, peerUserID string) error) {
+	c.peerDirectoryObserver = observer
 }
 
 func NewConversation(

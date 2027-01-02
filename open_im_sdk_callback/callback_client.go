@@ -89,6 +89,16 @@ type OnMessageKvInfoListener interface {
 	OnMessageKvInfoChanged(messageChangedList string)
 }
 
+// OnSecurityListener is told about what concerns the security of this session:
+// a change in the devices an account this device talks to publishes, and an
+// observation that could not be carried out.
+//
+// The event is the JSON encoding of a SecurityEvent of package open_im_sdk. It
+// carries no key material, no fingerprint and no message content.
+type OnSecurityListener interface {
+	OnSecurityEvent(securityEvent string)
+}
+
 type OnListenerForService interface {
 	// OnGroupApplicationAdded Someone applied to join a group
 	OnGroupApplicationAdded(groupApplication string)

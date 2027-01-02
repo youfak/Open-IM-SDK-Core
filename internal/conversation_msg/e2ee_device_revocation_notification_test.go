@@ -39,6 +39,7 @@ func deviceRevocationNotification(content []byte) *sdkws.MsgData {
 // answered as handled.
 func TestADeviceRevocationNotificationAsksForARoundOfReconciliation(t *testing.T) {
 	c := &Conversation{}
+	c.SetLoginUserID("user-a")
 	var rounds int
 	c.SetDeviceRevocationTrigger(func() { rounds++ })
 
@@ -62,6 +63,7 @@ func TestADeviceRevocationNotificationCarriesNoAuthority(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := &Conversation{}
+			c.SetLoginUserID("user-a")
 			var rounds int
 			c.SetDeviceRevocationTrigger(func() { rounds++ })
 
@@ -81,6 +83,7 @@ func TestADeviceRevocationNotificationCarriesNoAuthority(t *testing.T) {
 // it, but the missing wiring must be visible.
 func TestADeviceRevocationNotificationWithoutATriggerIsReported(t *testing.T) {
 	c := &Conversation{}
+	c.SetLoginUserID("user-a")
 
 	if err := c.doNotification(context.Background(), deviceRevocationNotification(nil)); err == nil {
 		t.Fatal("a device revocation notification without a wired trigger must be reported")
@@ -92,6 +95,7 @@ func TestADeviceRevocationNotificationWithoutATriggerIsReported(t *testing.T) {
 // unknown content type is still refused.
 func TestAnUnknownNotificationIsStillRefused(t *testing.T) {
 	c := &Conversation{}
+	c.SetLoginUserID("user-a")
 	var rounds int
 	c.SetDeviceRevocationTrigger(func() { rounds++ })
 

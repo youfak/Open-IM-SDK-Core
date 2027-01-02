@@ -274,3 +274,18 @@ func (e *emptyCustomBusinessListener) OnRecvCustomBusinessMessage(businessMessag
 		"businessMessage", businessMessage)
 
 }
+
+type emptySecurityListener struct {
+	ctx context.Context
+}
+
+func newEmptySecurityListener(ctx context.Context) open_im_sdk_callback.OnSecurityListener {
+	return &emptySecurityListener{ctx: ctx}
+}
+
+func (e *emptySecurityListener) OnSecurityEvent(securityEvent string) {
+	// A security event nobody listens to is a gap of the application, not of
+	// the session: it is logged and dropped.
+	log.ZWarn(e.ctx, "SecurityListener is not implemented", nil,
+		"securityEvent", securityEvent)
+}

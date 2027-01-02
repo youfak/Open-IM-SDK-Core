@@ -169,6 +169,18 @@ type Engine struct {
 	mu        sync.Mutex
 	counters  map[string]int64
 	opCounter int64
+
+	// observeMu serialises the observations of the directories of peers.
+	//
+	// It is held for one whole observation, so reading what was recorded,
+	// comparing it with the directory and writing the new view back cannot
+	// interleave with another observation: two that overlapped would each
+	// read the same record and each write their own view, and the view of the
+	// later read would be silently replaced by the view of the earlier one.
+	//
+	// It is deliberately not mu: mu is taken for a moment by every directory
+	// call an observation makes, so holding it here would deadlock.
+	observeMu sync.Mutex
 }
 
 // NewEngine returns an Engine.
