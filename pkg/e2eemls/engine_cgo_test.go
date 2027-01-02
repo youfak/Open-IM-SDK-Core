@@ -378,10 +378,13 @@ func (d *fakeDirectory) VerifyRevocationNotice(notice *pbdevice.DeviceRevocation
 
 // fakeGroupAuthority is the membership a server would list for a group. Every
 // account is a member until a test says otherwise, and a read that is made to
-// fail reports the failure instead of an empty group.
+// fail reports the failure instead of an empty group. The whole membership of
+// the group is served only when a test named it.
 type fakeGroupAuthority struct {
 	mu      sync.Mutex
 	absent  map[string]bool
+	members []string
+	served  bool
 	err     error
 	queries int
 }
@@ -390,11 +393,28 @@ func newFakeGroupAuthority() *fakeGroupAuthority {
 	return &fakeGroupAuthority{absent: make(map[string]bool)}
 }
 
+// setMembers names the accounts the server lists as members of the group.
+func (a *fakeGroupAuthority) setMembers(accounts ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.members = append([]string(nil), accounts...)
+	a.served = true
+}
+
 // leave makes one account a member the server no longer lists.
 func (a *fakeGroupAuthority) leave(account string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.absent[account] = true
+	if a.served {
+		kept := make([]string, 0, len(a.members))
+		for _, member := range a.members {
+			if member != account {
+				kept = append(kept, member)
+			}
+		}
+		a.members = kept
+	}
 }
 
 // setError makes every membership read fail.
@@ -427,6 +447,20 @@ func (a *fakeGroupAuthority) AccountsInGroup(_ context.Context, _ string, accoun
 		listed = append(listed, account)
 	}
 	return listed, nil
+}
+
+// GroupMembers lists every account the server holds in the group.
+func (a *fakeGroupAuthority) GroupMembers(_ context.Context, _ string) ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.queries++
+	if a.err != nil {
+		return nil, a.err
+	}
+	if !a.served {
+		return nil, errors.New("e2eemls test: this fake serves no membership list")
+	}
+	return append([]string(nil), a.members...), nil
 }
 
 // testEngine is one device with its engine and the directory entry it

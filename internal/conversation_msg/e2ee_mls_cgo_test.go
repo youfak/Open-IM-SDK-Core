@@ -154,6 +154,10 @@ func (mlsWiringAuthority) AccountsInGroup(_ context.Context, _ string, accounts 
 	return append([]string(nil), accounts...), nil
 }
 
+func (mlsWiringAuthority) GroupMembers(_ context.Context, _ string) ([]string, error) {
+	return nil, fmt.Errorf("test: this authority serves no membership list")
+}
+
 func newMLSWiringEngine(t *testing.T, dir *mlsWiringDirectory, user, device string) *e2eemls.Engine {
 	t.Helper()
 	ctx := context.Background()

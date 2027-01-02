@@ -147,6 +147,9 @@ type GroupAuthority interface {
 	// AccountsInGroup returns the accounts of accounts that the server
 	// currently lists as members of the group of conversationID.
 	AccountsInGroup(ctx context.Context, conversationID string, accounts []string) ([]string, error)
+	// GroupMembers returns every account the server currently lists as a
+	// member of the group of conversationID.
+	GroupMembers(ctx context.Context, conversationID string) ([]string, error)
 }
 
 // Config configures an Engine.
@@ -729,6 +732,29 @@ func (e *Engine) Groups(_ context.Context) ([]string, error) {
 	}
 	sort.Strings(conversations)
 	return conversations, nil
+}
+
+// ReconcileToServer returns what must change in the group of a conversation
+// so that it holds exactly the eligible devices of the accounts the server
+// lists as members of that group.
+//
+// It changes nothing, exactly like [Engine.Reconcile]: the caller performs the
+// additions and the removals and delivers the Commit and the Welcome.
+//
+// A membership that cannot be read refuses the whole call, and so does a
+// membership that lists no account at all: a device that holds a group is a
+// member of it, so an empty list is never read as "remove every member".
+func (e *Engine) ReconcileToServer(ctx context.Context, conversationID string) (ReconcilePlan, error) {
+	accounts, err := e.groups.GroupMembers(ctx, conversationID)
+	if err != nil {
+		return ReconcilePlan{}, fmt.Errorf("e2eemls: %w: the membership of the group of %q cannot be read (%v)",
+			ErrDeviceNotReady, conversationID, err)
+	}
+	if len(accounts) == 0 {
+		return ReconcilePlan{}, fmt.Errorf("e2eemls: %w: the server lists no member of the group of %q, which this device holds",
+			ErrDeviceNotReady, conversationID)
+	}
+	return e.Reconcile(ctx, conversationID, accounts)
 }
 
 // ReconcilePlan is what must change in the group of a conversation so that it
