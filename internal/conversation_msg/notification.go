@@ -203,8 +203,31 @@ func (c *Conversation) doNotification(ctx context.Context, msg *sdkws.MsgData) e
 		return c.doStreamMsgNotification(ctx, msg)
 	case constant.HasReadReceipt: // 2200
 		return c.doReadDrawing(ctx, msg)
+	case constant.DeviceRevocationNotification: // 1801
+		return c.doDeviceRevocationNotification(ctx, msg)
 	}
 	return errs.New("unknown tips type", "contentType", msg.ContentType).Wrap()
+}
+
+// doDeviceRevocationNotification asks for a round of reconciliation of the
+// groups of this device.
+//
+// The announcement of the server is a trigger and nothing else, so its body is
+// deliberately never read: the round is what reads the authoritative directory
+// and verifies the revocation evidence. A forged, stale or malformed body
+// therefore changes nothing about what this device does, and no device is ever
+// removed because this notification said so.
+func (c *Conversation) doDeviceRevocationNotification(ctx context.Context, msg *sdkws.MsgData) error {
+	if c.deviceRevocationTrigger == nil {
+		// The gap must stay visible: the reconnect trigger and the periodic
+		// round may still cover this device, but a missing wiring is not
+		// something to swallow.
+		return errs.New("a device revocation notification arrived but no reconciliation trigger is wired",
+			"contentType", msg.ContentType).Wrap()
+	}
+	log.ZDebug(ctx, "the device directory of this account changed; asking for a round of reconciliation")
+	c.deviceRevocationTrigger()
+	return nil
 }
 
 func (c *Conversation) getConversationLatestMsgClientID(latestMsg string) string {

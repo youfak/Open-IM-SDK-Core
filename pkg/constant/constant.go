@@ -104,6 +104,13 @@ const (
 	ConversationPrivateChatNotification = 1701
 	ClearConversationNotification       = 1703
 
+	// Device directory.
+	//
+	// Mirrors protocol/constant.DeviceRevocationNotification. A trigger and
+	// nothing else: a device that receives it must re-read the authoritative
+	// directory and verify the revocation evidence itself.
+	DeviceRevocationNotification = 1801
+
 	BusinessNotification = 2001
 
 	RevokeNotification = 2101

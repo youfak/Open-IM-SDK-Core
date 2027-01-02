@@ -52,6 +52,7 @@ type Conversation struct {
 	msgListener                 func() open_im_sdk_callback.OnAdvancedMsgListener
 	msgKvListener               func() open_im_sdk_callback.OnMessageKvInfoListener
 	businessListener            func() open_im_sdk_callback.OnCustomBusinessListener
+	deviceRevocationTrigger     func()
 	msgSyncerCh                 chan common.Cmd2Value
 	conversationEventQueue      chan common.Cmd2Value
 	loginUserID                 string
@@ -152,6 +153,16 @@ func (c *Conversation) SetMsgKvListener(msgKvListener func() open_im_sdk_callbac
 
 func (c *Conversation) SetBusinessListener(businessListener func() open_im_sdk_callback.OnCustomBusinessListener) {
 	c.businessListener = businessListener
+}
+
+// SetDeviceRevocationTrigger installs the callback that asks for a round of
+// reconciliation of the groups of this device.
+//
+// The callback is called when the server announces that the device directory
+// of the account changed. The announcement carries no authority: the round is
+// what reads the authoritative directory and verifies the evidence.
+func (c *Conversation) SetDeviceRevocationTrigger(trigger func()) {
+	c.deviceRevocationTrigger = trigger
 }
 
 func NewConversation(

@@ -477,6 +477,11 @@ func (u *UserContext) setListener(ctx context.Context) {
 	setListener(ctx, &u.conversationListener, u.ConversationListener, u.conversation.SetConversationListener, newEmptyConversationListener)
 	setListener(ctx, &u.advancedMsgListener, u.AdvancedMsgListener, u.conversation.SetMsgListener, newEmptyAdvancedMsgListener)
 	setListener(ctx, &u.businessListener, u.BusinessListener, u.conversation.SetBusinessListener, newEmptyCustomBusinessListener)
+	// The server announces that the device directory of this account changed.
+	// The announcement carries no authority, so it only asks for a round of
+	// reconciliation, which is what reads the authoritative directory and
+	// verifies the evidence.
+	u.conversation.SetDeviceRevocationTrigger(TriggerMLSReconciliation)
 	// The long connection tells this session every time it was established,
 	// so that the one-time KeyPackage inventory of the group engine is
 	// brought up again after this device was away.
