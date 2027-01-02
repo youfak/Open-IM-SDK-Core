@@ -144,16 +144,23 @@ func TestAnAnnouncementOfAnotherAccountWithoutAnObserverIsReported(t *testing.T)
 // recorded view of the peer is then incomplete, and the next announcement must
 // not be taken as proof that nothing changed.
 func TestAFailedObservationIsReported(t *testing.T) {
+	sentinel := errors.New("directory unavailable")
 	c := &Conversation{}
 	c.SetLoginUserID("user-a")
 	rounds := 0
 	c.SetDeviceRevocationTrigger(func() { rounds++ })
 	c.SetPeerDirectoryObserver(func(context.Context, string) error {
-		return errors.New("directory unavailable")
+		return sentinel
 	})
 
-	if err := c.doNotification(context.Background(), peerAnnouncement("bob", nil)); err == nil {
+	err := c.doNotification(context.Background(), peerAnnouncement("bob", nil))
+	if err == nil {
 		t.Fatal("a failed observation must be reported")
+	}
+	// The reason must survive the report: a caller that cannot tell why the
+	// observation failed cannot decide whether to retry it.
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want the reason of the failed observation", err)
 	}
 	if rounds != 1 {
 		t.Fatalf("rounds = %d, want exactly one", rounds)
