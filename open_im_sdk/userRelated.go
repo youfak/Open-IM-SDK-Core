@@ -209,6 +209,7 @@ type UserContext struct {
 	businessListener     open_im_sdk_callback.OnCustomBusinessListener
 	msgKvListener        open_im_sdk_callback.OnMessageKvInfoListener
 	securityListener     open_im_sdk_callback.OnSecurityListener
+	sessionListener      open_im_sdk_callback.OnSessionListener
 
 	//conversationCh chan common.Cmd2Value
 
@@ -267,6 +268,10 @@ func (u *UserContext) MsgKvListener() open_im_sdk_callback.OnMessageKvInfoListen
 
 func (u *UserContext) SecurityListener() open_im_sdk_callback.OnSecurityListener {
 	return u.securityListener
+}
+
+func (u *UserContext) SessionListener() open_im_sdk_callback.OnSessionListener {
+	return u.sessionListener
 }
 
 func (u *UserContext) Exit() {
@@ -338,6 +343,10 @@ func (u *UserContext) SetCustomBusinessListener(listener open_im_sdk_callback.On
 
 func (u *UserContext) SetSecurityListener(listener open_im_sdk_callback.OnSecurityListener) {
 	u.securityListener = listener
+}
+
+func (u *UserContext) SetSessionListener(listener open_im_sdk_callback.OnSessionListener) {
+	u.sessionListener = listener
 }
 
 func (u *UserContext) GetLoginUserID() string {
@@ -514,6 +523,9 @@ func (u *UserContext) setListener(ctx context.Context) {
 	if u.securityListener == nil {
 		u.securityListener = newEmptySecurityListener(ctx)
 	}
+	if u.sessionListener == nil {
+		u.sessionListener = newEmptySessionListener(ctx)
+	}
 	// The long connection tells this session every time it was established,
 	// so that the one-time KeyPackage inventory of the group engine is
 	// brought up again after this device was away.
@@ -608,6 +620,10 @@ func (u *UserContext) setAppBackgroundStatus(ctx context.Context, isBackground b
 			u.longConnMgr.Close(ctx)
 		}
 	}
+	// This session has applied the state, so the application is told before the
+	// server is asked: a notification that fails must not leave the application
+	// believing this session is still in the other state.
+	u.emitSessionEvent(ctx, appBackgroundStatusEvent(u.loginUserID, isBackground))
 	var resp sdkws.SetAppBackgroundStatusResp
 	err := u.longConnMgr.SendReqWaitResp(ctx, &sdkws.SetAppBackgroundStatusReq{UserID: u.loginUserID, IsBackground: isBackground}, constant.SetBackgroundStatus, &resp)
 	if err != nil {

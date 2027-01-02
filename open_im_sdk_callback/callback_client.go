@@ -89,6 +89,16 @@ type OnMessageKvInfoListener interface {
 	OnMessageKvInfoChanged(messageChangedList string)
 }
 
+// OnSessionListener is told about the state of this session: when the
+// application moved between the foreground and the background, and when the
+// pass that follows a connection was established has finished.
+//
+// The event is the JSON encoding of a SessionEvent of package open_im_sdk. It
+// carries no key material, no fingerprint and no message content.
+type OnSessionListener interface {
+	OnSessionEvent(sessionEvent string)
+}
+
 // OnSecurityListener is told about what concerns the security of this session:
 // a change in the devices an account this device talks to publishes, and an
 // observation that could not be carried out.

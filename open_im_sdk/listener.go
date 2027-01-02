@@ -50,3 +50,7 @@ func SetMessageKvInfoListener(listener open_im_sdk_callback.OnMessageKvInfoListe
 func SetSecurityListener(listener open_im_sdk_callback.OnSecurityListener) {
 	listenerCall(IMUserContext.SetSecurityListener, listener)
 }
+
+func SetSessionListener(listener open_im_sdk_callback.OnSessionListener) {
+	listenerCall(IMUserContext.SetSessionListener, listener)
+}

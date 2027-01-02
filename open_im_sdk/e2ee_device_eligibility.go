@@ -82,13 +82,16 @@ func (u *UserContext) checkOwnDeviceEligibility(ctx context.Context) error {
 // The connection hook has to return at once, so the check runs on a
 // goroutine of its own, and a panic that escaped it would take the whole
 // application down.
-func (u *UserContext) checkOwnDeviceEligibilitySafely(ctx context.Context) {
+func (u *UserContext) checkOwnDeviceEligibilitySafely(ctx context.Context) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			log.ZWarn(ctx, "the eligibility check of this device panicked", nil, "panic", fmt.Sprint(p))
+			err = fmt.Errorf("the eligibility check panicked: %v", p)
 		}
 	}()
 	if err := u.checkOwnDeviceEligibility(ctx); err != nil {
 		log.ZWarn(ctx, "the eligibility of this device could not be established", err)
+		return err
 	}
+	return nil
 }

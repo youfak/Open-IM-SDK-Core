@@ -283,6 +283,21 @@ func newEmptySecurityListener(ctx context.Context) open_im_sdk_callback.OnSecuri
 	return &emptySecurityListener{ctx: ctx}
 }
 
+type emptySessionListener struct {
+	ctx context.Context
+}
+
+func newEmptySessionListener(ctx context.Context) open_im_sdk_callback.OnSessionListener {
+	return &emptySessionListener{ctx: ctx}
+}
+
+func (e *emptySessionListener) OnSessionEvent(sessionEvent string) {
+	// A session event nobody listens to is a gap of the application, not of
+	// the session: it is logged and dropped.
+	log.ZWarn(e.ctx, "SessionListener is not implemented", nil,
+		"sessionEvent", sessionEvent)
+}
+
 func (e *emptySecurityListener) OnSecurityEvent(securityEvent string) {
 	// A security event nobody listens to is a gap of the application, not of
 	// the session: it is logged and dropped.

@@ -57,6 +57,11 @@ type tombstoneSyncDeps struct {
 	reset             func(ctx context.Context, conversationID string) error
 	emit              func(ctx context.Context, event SecurityEvent)
 
+	// noteFailure and noteIncomplete let a caller observe what one round did
+	// without changing what the round does.
+	noteFailure    func(reason string)
+	noteIncomplete func()
+
 	pageLimit                int32
 	maxPagesPerConversation  int
 	maxConversationsPerRound int
@@ -160,6 +165,9 @@ func runTombstoneSync(ctx context.Context, deps tombstoneSyncDeps) {
 	}
 
 	if stoppedAt >= 0 {
+		if deps.noteIncomplete != nil {
+			deps.noteIncomplete()
+		}
 		if err := deps.setResume(ctx, conversations[stoppedAt]); err != nil {
 			reportTombstoneSyncFailure(ctx, deps, SecurityEvent{
 				Type:           SecurityEventTombstoneSyncFailed,
@@ -183,6 +191,9 @@ func runTombstoneSync(ctx context.Context, deps tombstoneSyncDeps) {
 func reportTombstoneSyncFailure(ctx context.Context, deps tombstoneSyncDeps, event SecurityEvent) {
 	if deps.emit != nil {
 		deps.emit(ctx, event)
+	}
+	if deps.noteFailure != nil {
+		deps.noteFailure(event.Reason)
 	}
 }
 
@@ -389,14 +400,27 @@ func (u *UserContext) tombstoneSyncDeps() tombstoneSyncDeps {
 // it was away. It runs on a goroutine of its own from the connection hook and
 // contains a panic inside it so that a failure can never take the application
 // down. It never logs message bodies, keys or ciphertext.
-func (u *UserContext) syncTombstonesSafely(ctx context.Context) {
+// tombstoneSyncOutcome is what one round of the tombstone sync did.
+type tombstoneSyncOutcome struct {
+	// Failed counts the conversations whose deletions could not be pulled or
+	// applied.
+	Failed int
+	// Incomplete is true when the round stopped at one of its bounds and a
+	// later round continues from the position it persisted.
+	Incomplete bool
+	// Reason is why the first failure happened, empty when there was none.
+	Reason string
+}
+
+func (u *UserContext) syncTombstonesSafely(ctx context.Context) (outcome tombstoneSyncOutcome) {
 	defer func() {
 		if p := recover(); p != nil {
 			log.ZWarn(ctx, "the tombstone sync panicked", nil, "panic", fmt.Sprint(p))
+			outcome = tombstoneSyncOutcome{Failed: 1, Reason: fmt.Sprintf("the tombstone sync panicked: %v", p)}
 		}
 	}()
 	if u == nil || u.db == nil || u.conversation == nil {
-		return
+		return outcome
 	}
 	if ctx == nil {
 		ctx = u.Context()
@@ -404,5 +428,14 @@ func (u *UserContext) syncTombstonesSafely(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runTombstoneSync(ctx, u.tombstoneSyncDeps())
+	deps := u.tombstoneSyncDeps()
+	deps.noteFailure = func(reason string) {
+		outcome.Failed++
+		if outcome.Reason == "" {
+			outcome.Reason = reason
+		}
+	}
+	deps.noteIncomplete = func() { outcome.Incomplete = true }
+	runTombstoneSync(ctx, deps)
+	return outcome
 }
