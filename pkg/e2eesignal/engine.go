@@ -120,6 +120,11 @@ type Config struct {
 	PageLimit int32
 	// Now is the clock. Tests replace it.
 	Now func() time.Time
+	// PeerDevices remembers what this device last saw an account publish. It
+	// is optional: an engine without it still sends and receives, and
+	// ObservePeerDirectory refuses rather than reporting every peer as new
+	// on every call.
+	PeerDevices PeerDeviceStore
 }
 
 // Message is one message to encrypt.
@@ -159,6 +164,7 @@ type Engine struct {
 	ttl         time.Duration
 	pageLimit   int32
 	now         func() time.Time
+	peerDevices PeerDeviceStore
 
 	mu        sync.Mutex
 	counters  map[string]int64
@@ -209,6 +215,7 @@ func NewEngine(provider crypto.ProviderV2, dir Directory, cfg Config) (*Engine, 
 		ttl:         ttl,
 		pageLimit:   pageLimit,
 		now:         now,
+		peerDevices: cfg.PeerDevices,
 		counters:    map[string]int64{},
 	}, nil
 }
