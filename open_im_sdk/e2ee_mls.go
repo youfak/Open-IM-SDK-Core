@@ -118,6 +118,7 @@ func (u *UserContext) EnableMLSE2EE(ctx context.Context) error {
 			return err
 		}
 		u.installMLSEngine(engine)
+		u.startMLSKeyPackageUpkeep()
 		return nil
 	}
 
@@ -138,6 +139,7 @@ func (u *UserContext) EnableMLSE2EE(ctx context.Context) error {
 	u.mlsMu.Unlock()
 
 	u.installMLSEngine(engine)
+	u.startMLSKeyPackageUpkeep()
 	log.ZDebug(reqCtx, "mls end-to-end encryption enabled",
 		"deviceID", session.DeviceID(), "cipherSuite", e2eemls.CipherSuite)
 	return nil
@@ -216,6 +218,7 @@ func (u *UserContext) restoreMLSEngine(reqCtx context.Context) error {
 	u.mlsEngine, u.mlsDevice = engine, device
 	u.mlsMu.Unlock()
 	u.installMLSEngine(engine)
+	u.startMLSKeyPackageUpkeep()
 	log.ZDebug(reqCtx, "mls end-to-end encryption restored",
 		"deviceID", session.DeviceID(), "cipherSuite", e2eemls.CipherSuite)
 	return nil
@@ -315,6 +318,9 @@ func (u *UserContext) PublishMLSDirectoryEntry(ctx context.Context) error {
 	}
 	log.ZDebug(reqCtx, "directory entry published with the mls signature key",
 		"deviceID", session.DeviceID())
+	// A device that just published its entry may be added to a group, so the
+	// inventory it offers is brought up now.
+	u.triggerMLSKeyPackageUpkeep()
 	return nil
 }
 
@@ -352,6 +358,9 @@ func (u *UserContext) mlsEngineOrNil() *e2eemls.Engine {
 // loses the engine first, so nothing can reach a device that is being closed,
 // and it keeps refusing group messages until a new engine is installed.
 func (u *UserContext) closeMLSEngine(ctx context.Context) {
+	// The upkeep ends before the device is closed, so that no run can reach
+	// a device that is being closed.
+	u.stopMLSKeyPackageUpkeep()
 	u.mlsMu.Lock()
 	engine := u.mlsEngine
 	u.mlsEngine, u.mlsDevice = nil, nil

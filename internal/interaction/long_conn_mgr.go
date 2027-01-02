@@ -108,6 +108,10 @@ type LongConnMgr struct {
 	sub *subscription
 
 	mb *MessageBatcher
+
+	// hookMu guards the hook that runs when the connection was established.
+	hookMu        sync.Mutex
+	connectedHook func()
 }
 
 type Message struct {
@@ -885,6 +889,7 @@ func (c *LongConnMgr) reConn(ctx context.Context, num *int) (needRecon bool, err
 		return true, err
 	}
 	c.listener().OnConnectSuccess()
+	c.notifyConnected()
 	c.sub.onConnSuccess()
 	c.ctx = newContext(c.conn.LocalAddr())
 	c.ctx = context.WithValue(ctx, "ConnContext", c.ctx)

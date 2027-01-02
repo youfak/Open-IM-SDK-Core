@@ -329,6 +329,9 @@ func (u *UserContext) publishSignalDirectoryEntry(ctx context.Context) error {
 		return fmt.Errorf("open_im_sdk: directory entry: %w", err)
 	}
 	log.ZDebug(reqCtx, "directory entry published with the signal identity", "deviceID", session.DeviceID())
+	// A device that just published its entry may be added to a group, so the
+	// inventory it offers is brought up now.
+	u.triggerMLSKeyPackageUpkeep()
 	return nil
 }
 

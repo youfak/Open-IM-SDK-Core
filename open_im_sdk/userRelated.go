@@ -166,6 +166,14 @@ type UserContext struct {
 	// with the engine.
 	mlsDevice crypto.MLSStateDevice
 
+	// mlsUpkeep overrides the parameters of the automatic KeyPackage upkeep
+	// of this device. The zero value means the defaults of this build.
+	mlsUpkeep mlsUpkeepOverrides
+	// mlsUpkeepMu guards the upkeep that keeps the one-time KeyPackage
+	// inventory of this device up.
+	mlsUpkeepMu     sync.Mutex
+	mlsUpkeepRunner *mlsKeyPackageUpkeep
+
 	// e2eeMu guards the observed end-to-end encryption state of this session.
 	e2eeMu     sync.Mutex
 	e2eeStatus E2EEStatus
@@ -464,6 +472,10 @@ func (u *UserContext) setListener(ctx context.Context) {
 	setListener(ctx, &u.conversationListener, u.ConversationListener, u.conversation.SetConversationListener, newEmptyConversationListener)
 	setListener(ctx, &u.advancedMsgListener, u.AdvancedMsgListener, u.conversation.SetMsgListener, newEmptyAdvancedMsgListener)
 	setListener(ctx, &u.businessListener, u.BusinessListener, u.conversation.SetBusinessListener, newEmptyCustomBusinessListener)
+	// The long connection tells this session every time it was established,
+	// so that the one-time KeyPackage inventory of the group engine is
+	// brought up again after this device was away.
+	u.longConnMgr.SetConnectedHook(u.onLongConnConnected)
 }
 
 func setListener[T any](ctx context.Context, listener *T, getter func() T, setFunc func(listener func() T), newFunc func(context.Context) T) {
