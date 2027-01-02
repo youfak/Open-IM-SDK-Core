@@ -260,6 +260,9 @@ func (c *Conversation) LocalChatLog2MsgStruct(list []*model_struct.LocalChatLog)
 }
 
 func (c *Conversation) typingStatusUpdate(ctx context.Context, recvID, msgTip string) error {
+	if err := c.refuseInputStateWhenEncrypted(); err != nil {
+		return err
+	}
 	if recvID == "" {
 		return sdkerrs.ErrArgs
 	}

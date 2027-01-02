@@ -101,6 +101,9 @@ func (e *typing) ChangeInputStates(ctx context.Context, conversationID string, f
 }
 
 func (e *typing) sendMsg(ctx context.Context, conversation *model_struct.LocalConversation, focus bool) error {
+	if err := e.conv.refuseInputStateWhenEncrypted(); err != nil {
+		return err
+	}
 	s := sdk_struct.MsgStruct{}
 	err := e.conv.initBasicInfo(ctx, &s, constant.UserMsgType, constant.Typing)
 	if err != nil {
@@ -154,6 +157,13 @@ func (e *typing) getStateKey(conversationID string, userID string, platformID in
 }
 
 func (e *typing) onNewMsg(ctx context.Context, msg *sdkws.MsgData) {
+	if e.conv.E2EEPolicy().active() {
+		// An input state that arrives carries no envelope, so nothing
+		// authenticates the account it names. It never reaches the state of
+		// this device.
+		log.ZDebug(ctx, "an input state was not accepted", "msg", logWireMessage(msg))
+		return
+	}
 	var enteringElem sdk_struct.TypingElem
 	if err := json.Unmarshal(msg.Content, &enteringElem); err != nil {
 		log.ZError(ctx, "typing onNewMsg Unmarshal failed", err, "message", logWireMessage(msg))
