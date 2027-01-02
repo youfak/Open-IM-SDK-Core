@@ -112,6 +112,53 @@ int32_t e2ee_core_attachment_open(
     uint8_t* out, size_t out_cap, size_t* out_len);
 
 /*
+ * Streaming attachment container (native only).
+ *
+ * A large object is sealed and opened in pieces, so a host never holds a
+ * whole object in memory. Each stream lives behind an opaque integer handle
+ * that is never reused. The output of a stream accumulates inside the handle
+ * and is drained with e2ee_core_attachment_stream_take, so the caller never
+ * has to predict the length of a piece.
+ *
+ * A handle that does not denote a stream of the requested kind, that was
+ * already released, or whose encryptor or decryptor was already consumed,
+ * returns E2EE_ERR_INVALID_HANDLE (-10) and touches nothing.
+ *
+ * An opener wipes every plaintext byte it still holds on any failure and on
+ * release. A host that drains plaintext into a destination must therefore
+ * write to a temporary destination and discard it when the stream fails.
+ */
+int32_t e2ee_core_attachment_sealer_new(
+    const uint8_t* key, size_t key_len,
+    const uint8_t* aad, size_t aad_len,
+    size_t chunk_size,
+    uint64_t* out_handle);
+
+int32_t e2ee_core_attachment_sealer_update(
+    uint64_t handle,
+    const uint8_t* data, size_t data_len);
+
+int32_t e2ee_core_attachment_sealer_finish(uint64_t handle);
+
+int32_t e2ee_core_attachment_opener_new(
+    const uint8_t* key, size_t key_len,
+    const uint8_t* aad, size_t aad_len,
+    const uint8_t* header, size_t header_len,
+    uint64_t* out_handle);
+
+int32_t e2ee_core_attachment_opener_update(
+    uint64_t handle,
+    const uint8_t* data, size_t data_len);
+
+int32_t e2ee_core_attachment_opener_finish(uint64_t handle);
+
+int32_t e2ee_core_attachment_stream_take(
+    uint64_t handle,
+    uint8_t* out, size_t out_cap, size_t* out_len);
+
+int32_t e2ee_core_attachment_stream_release(uint64_t handle);
+
+/*
  * MLS (RFC 9420) groups (native only; not exported by the wasm32 module).
  *
  * A device lives behind a positive integer handle that is never reused. No
