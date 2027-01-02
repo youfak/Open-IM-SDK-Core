@@ -122,8 +122,9 @@ func TestEngineMembersRefusesAnIdentityItDidNotDerive(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = device.Close() })
 	engine, err := NewEngine(device, dir, Config{
-		Local:       crypto.LocalContext{UserID: "alice", DeviceID: "device-a"},
-		CipherSuite: CipherSuite,
+		Local:          crypto.LocalContext{UserID: "alice", DeviceID: "device-a"},
+		CipherSuite:    CipherSuite,
+		GroupAuthority: dir.groups,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

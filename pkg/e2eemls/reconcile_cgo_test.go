@@ -169,8 +169,9 @@ func TestEngineReconcileRefusesADirectoryItCannotRead(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = device.Close() })
 	engine, err := NewEngine(device, failingDirectory{}, Config{
-		Local:       crypto.LocalContext{UserID: "alice", DeviceID: "device-a"},
-		CipherSuite: CipherSuite,
+		Local:          crypto.LocalContext{UserID: "alice", DeviceID: "device-a"},
+		CipherSuite:    CipherSuite,
+		GroupAuthority: newFakeGroupAuthority(),
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

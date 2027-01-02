@@ -2,6 +2,7 @@ package e2eemls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/crypto"
@@ -18,20 +19,28 @@ import (
 //
 // # Rules
 //
-//   - A device may be removed only when its own account revoked it and this
+//   - A device may be removed when its own account revoked it and this
 //     device verified the evidence: the notice must be signed by a device the
 //     account publishes, with the key version the notice names, and it must
 //     cover the removed device. A server that says a device was revoked, and a
 //     device that merely left the directory, are not evidence.
+//   - A device may be removed when the server no longer lists its account as
+//     a member of the group: the account left the group or was removed from
+//     it, so its devices must leave the group they still hold secrets of.
 //   - A device may be added only while its own account publishes it with a
-//     usable directory entry.
-//   - Evidence that cannot be read refuses the control message: an
-//     authorization this device cannot establish is never assumed.
+//     usable directory entry and the server lists that account as a member of
+//     the group.
+//   - Evidence and membership that cannot be read refuse the control message:
+//     an authorization this device cannot establish is never assumed.
 //
 // # Known limits of this slice
 //
-//   - Removing an account from a group, rather than a device its account
-//     revoked, is not authorized here: no signed evidence exists for it.
+//   - Removing an account from a group is authorized by the membership the
+//     server lists, not by evidence: no signed evidence exists for it.
+//   - The membership is the list the server reports, so a server that lies
+//     about it can make a device leave a group. It can already drop the
+//     messages of that group, and the ruling of the maintainer is that the
+//     server list decides who takes part.
 //   - The envelope names the sender of a control message and that sender must
 //     still be published by its account, but the sender is not bound to the
 //     member that signed the Commit, so no rule here depends on who sent the
@@ -90,10 +99,13 @@ func (e *Engine) inspectCommit(groupID, commit []byte) ([]Member, []Member, erro
 // authorizeControl refuses a membership change this device may not accept.
 //
 // Every device the change removes must be covered by verified revocation
-// evidence, and every device it adds must still be published by its account.
-func (e *Engine) authorizeControl(ctx context.Context, before, after []Member) error {
+// evidence or belong to an account the server no longer lists as a member of
+// the group, and every device it adds must still be published by its account
+// and belong to an account the server lists as a member of the group.
+func (e *Engine) authorizeControl(ctx context.Context, conversationID string, before, after []Member) error {
+	members := e.membershipOf(conversationID)
 	for _, member := range membersMissing(before, after) {
-		if err := e.revocationCovers(ctx, member.UserID, member.DeviceID); err != nil {
+		if err := e.removalAuthorized(ctx, member.UserID, member.DeviceID, members); err != nil {
 			return fmt.Errorf("e2eemls: device %q of %q may not be removed: %w", member.DeviceID, member.UserID, err)
 		}
 	}
@@ -101,6 +113,83 @@ func (e *Engine) authorizeControl(ctx context.Context, before, after []Member) e
 		if err := e.additionEligible(ctx, member.UserID, member.DeviceID); err != nil {
 			return fmt.Errorf("e2eemls: device %q of %q may not be added: %w", member.DeviceID, member.UserID, err)
 		}
+		if err := e.requireGroupMember(ctx, member.UserID, members); err != nil {
+			return fmt.Errorf("e2eemls: device %q of %q may not be added: %w", member.DeviceID, member.UserID, err)
+		}
+	}
+	return nil
+}
+
+// membership remembers the membership of the group of one conversation for
+// the length of one authorization, so that one account is read once.
+type membership struct {
+	engine         *Engine
+	conversationID string
+	listed         map[string]bool
+}
+
+// membershipOf starts reading the membership of the group of a conversation.
+func (e *Engine) membershipOf(conversationID string) *membership {
+	return &membership{engine: e, conversationID: conversationID, listed: make(map[string]bool)}
+}
+
+// inGroup reports whether the server lists one account as a member of the
+// group.
+//
+// A membership that cannot be read is an error and never an empty group: an
+// account this device cannot check is never read as one that left.
+func (m *membership) inGroup(ctx context.Context, userID string) (bool, error) {
+	if listed, ok := m.listed[userID]; ok {
+		return listed, nil
+	}
+	accounts, err := m.engine.groups.AccountsInGroup(ctx, m.conversationID, []string{userID})
+	if err != nil {
+		return false, fmt.Errorf("%w: the group membership of %q cannot be read (%v)", ErrDeviceNotReady, userID, err)
+	}
+	listed := false
+	for _, account := range accounts {
+		if account == userID {
+			listed = true
+			break
+		}
+	}
+	m.listed[userID] = listed
+	return listed, nil
+}
+
+// requireGroupMember refuses an account the server does not list as a member
+// of the group.
+func (e *Engine) requireGroupMember(ctx context.Context, userID string, members *membership) error {
+	listed, err := members.inGroup(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !listed {
+		return fmt.Errorf("%w: %q is not a member of the group", ErrAdditionNotEligible, userID)
+	}
+	return nil
+}
+
+// removalAuthorized reports whether one device may be removed from the group.
+//
+// Verified evidence of the account of the device is enough on its own. Without
+// it, the device may be removed only when the server no longer lists its
+// account as a member of the group; an account the server still lists keeps
+// its devices, so the reason the evidence could not be read is returned.
+func (e *Engine) removalAuthorized(ctx context.Context, userID, deviceID string, members *membership) error {
+	evidence := e.revocationCovers(ctx, userID, deviceID)
+	if evidence == nil {
+		return nil
+	}
+	if !errors.Is(evidence, ErrRemovalNotAuthorized) && !errors.Is(evidence, ErrDeviceNotReady) {
+		return evidence
+	}
+	listed, err := members.inGroup(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if listed {
+		return evidence
 	}
 	return nil
 }

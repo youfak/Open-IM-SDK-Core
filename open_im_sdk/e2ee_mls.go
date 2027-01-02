@@ -157,8 +157,9 @@ func (u *UserContext) buildMLSEngine(reqCtx context.Context, session *deviceenro
 		return nil, nil, fmt.Errorf("open_im_sdk: mls device: %w", err)
 	}
 	engine, err := e2eemls.NewEngine(device, session.Client(), e2eemls.Config{
-		Local:       crypto.LocalContext{UserID: u.info.UserID, DeviceID: session.DeviceID()},
-		CipherSuite: e2eemls.CipherSuite,
+		Local:          crypto.LocalContext{UserID: u.info.UserID, DeviceID: session.DeviceID()},
+		CipherSuite:    e2eemls.CipherSuite,
+		GroupAuthority: mlsGroupAuthority{user: u},
 	})
 	if err != nil {
 		_ = device.Close()

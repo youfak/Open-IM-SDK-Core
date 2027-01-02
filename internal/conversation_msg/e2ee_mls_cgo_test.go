@@ -146,6 +146,14 @@ func (s *mlsWiringStore) DeleteMLSState(_ context.Context, identity []byte) erro
 	return nil
 }
 
+// mlsWiringAuthority lists every account it is asked about, as a server
+// that holds both accounts in the group would.
+type mlsWiringAuthority struct{}
+
+func (mlsWiringAuthority) AccountsInGroup(_ context.Context, _ string, accounts []string) ([]string, error) {
+	return append([]string(nil), accounts...), nil
+}
+
 func newMLSWiringEngine(t *testing.T, dir *mlsWiringDirectory, user, device string) *e2eemls.Engine {
 	t.Helper()
 	ctx := context.Background()
@@ -158,9 +166,10 @@ func newMLSWiringEngine(t *testing.T, dir *mlsWiringDirectory, user, device stri
 		t.Fatalf("OpenMLSDevice(%q, %q): %v", user, device, err)
 	}
 	engine, err := e2eemls.NewEngine(stateDevice, dir, e2eemls.Config{
-		Local:       crypto.LocalContext{UserID: user, DeviceID: device},
-		CipherSuite: e2eemls.CipherSuite,
-		Now:         func() time.Time { return time.UnixMilli(mlsWiringNowMs) },
+		Local:          crypto.LocalContext{UserID: user, DeviceID: device},
+		CipherSuite:    e2eemls.CipherSuite,
+		GroupAuthority: mlsWiringAuthority{},
+		Now:            func() time.Time { return time.UnixMilli(mlsWiringNowMs) },
 	})
 	if err != nil {
 		t.Fatalf("NewEngine(%q, %q): %v", user, device, err)

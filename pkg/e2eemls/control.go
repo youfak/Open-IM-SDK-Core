@@ -31,11 +31,14 @@ import (
 //     refused before the group is touched.
 //   - A Commit applies to the group this device already holds. A device that
 //     holds no group state refuses it.
-//   - A Commit may only remove a device its own account revoked, and may only
-//     add a device its own account publishes. Both are established on a copy
-//     of the group before the group this device serves is touched.
-//   - A Welcome joins the device that holds no state for the group. A device
-//     that already holds the group is not addressed by it.
+//   - A Commit may only remove a device its own account revoked or a device
+//     of an account the server no longer lists as a member of the group, and
+//     it may only add a device its own account publishes while the server
+//     lists that account as a member of the group. Both are established on a
+//     copy of the group before the group this device serves is touched.
+//   - A Welcome joins the device that holds no state for the group, and only
+//     while the server lists the account of that device as a member of the
+//     group. A device that already holds the group is not addressed by it.
 //
 // # Known limit of this slice
 //
@@ -159,7 +162,7 @@ func (e *Engine) ApplyControl(ctx context.Context, env *pbe2ee.EncryptedEnvelope
 		if err != nil {
 			return out, err
 		}
-		if err := e.authorizeControl(ctx, before, after); err != nil {
+		if err := e.authorizeControl(ctx, env.ConversationID, before, after); err != nil {
 			return out, err
 		}
 		epoch, err := e.ProcessCommit(ctx, env.ConversationID, mls.Message)
@@ -178,6 +181,12 @@ func (e *Engine) ApplyControl(ctx context.Context, env *pbe2ee.EncryptedEnvelope
 		case !errors.Is(err, crypto.ErrMLSGroupNotFound):
 			return out, fmt.Errorf("e2eemls: %w: the group state of this device cannot be read (%v)",
 				ErrDeviceNotReady, err)
+		}
+		// Joining makes this device a member of the group, so it is held to
+		// the same rule as an addition: the server must list the account of
+		// this device as a member of the group.
+		if err := e.requireGroupMember(ctx, e.local.UserID, e.membershipOf(env.ConversationID)); err != nil {
+			return out, fmt.Errorf("e2eemls: device %q of %q may not join: %w", e.local.DeviceID, e.local.UserID, err)
 		}
 		conversation, err := e.JoinGroup(ctx, mls.Message)
 		if err != nil {

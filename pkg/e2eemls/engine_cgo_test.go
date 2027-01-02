@@ -70,6 +70,9 @@ type fakeDirectory struct {
 	notices   map[string][]*pbdevice.DeviceRevocationNotice
 	revokeErr error
 	verifier  *deviceapi.Client
+
+	// groups is the membership a server would list for a conversation.
+	groups *fakeGroupAuthority
 }
 
 func newFakeDirectory() *fakeDirectory {
@@ -78,6 +81,7 @@ func newFakeDirectory() *fakeDirectory {
 		packages: make(map[string][]*pbdevice.KeyPackage),
 		notices:  make(map[string][]*pbdevice.DeviceRevocationNotice),
 		nowMs:    1_700_000_000_000,
+		groups:   newFakeGroupAuthority(),
 	}
 	// The evidence of a test is verified by the production verifier, so a
 	// test can never accept evidence the product would refuse.
@@ -372,6 +376,59 @@ func (d *fakeDirectory) VerifyRevocationNotice(notice *pbdevice.DeviceRevocation
 	return d.verifier.VerifyRevocationNotice(notice, revokerSigningPublicKey)
 }
 
+// fakeGroupAuthority is the membership a server would list for a group. Every
+// account is a member until a test says otherwise, and a read that is made to
+// fail reports the failure instead of an empty group.
+type fakeGroupAuthority struct {
+	mu      sync.Mutex
+	absent  map[string]bool
+	err     error
+	queries int
+}
+
+func newFakeGroupAuthority() *fakeGroupAuthority {
+	return &fakeGroupAuthority{absent: make(map[string]bool)}
+}
+
+// leave makes one account a member the server no longer lists.
+func (a *fakeGroupAuthority) leave(account string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.absent[account] = true
+}
+
+// setError makes every membership read fail.
+func (a *fakeGroupAuthority) setError(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.err = err
+}
+
+// read returns how many membership reads were answered.
+func (a *fakeGroupAuthority) read() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.queries
+}
+
+// AccountsInGroup lists the accounts the server holds in the group.
+func (a *fakeGroupAuthority) AccountsInGroup(_ context.Context, _ string, accounts []string) ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.queries++
+	if a.err != nil {
+		return nil, a.err
+	}
+	listed := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		if account == "" || a.absent[account] {
+			continue
+		}
+		listed = append(listed, account)
+	}
+	return listed, nil
+}
+
 // testEngine is one device with its engine and the directory entry it
 // publishes.
 type testEngine struct {
@@ -394,9 +451,10 @@ func newTestEngine(t *testing.T, dir *fakeDirectory, userID, deviceID string) *t
 		t.Fatalf("OpenMLSDevice: %v", err)
 	}
 	engine, err := NewEngine(device, dir, Config{
-		Local:       crypto.LocalContext{UserID: userID, DeviceID: deviceID},
-		CipherSuite: CipherSuite,
-		Now:         func() time.Time { return time.UnixMilli(dir.nowMs) },
+		Local:          crypto.LocalContext{UserID: userID, DeviceID: deviceID},
+		CipherSuite:    CipherSuite,
+		GroupAuthority: dir.groups,
+		Now:            func() time.Time { return time.UnixMilli(dir.nowMs) },
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

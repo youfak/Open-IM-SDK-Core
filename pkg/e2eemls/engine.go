@@ -17,6 +17,10 @@
 //     the authenticated directory entry.
 //   - A device its own account no longer publishes may not send, and nothing
 //     sent by a device its account no longer publishes is delivered.
+//   - The server owns who takes part in a group: a device of an account the
+//     server no longer lists as a member of the group may be removed from it,
+//     and a device may be added to it only while the server lists its account
+//     as a member of the group.
 //   - An envelope of an unknown version, of another protocol or of another
 //     cipher suite is refused. Nothing is downgraded and nothing falls back to
 //     plaintext.
@@ -129,6 +133,22 @@ type Directory interface {
 	VerifyRevocationNotice(notice *pbdevice.DeviceRevocationNotice, revokerSigningPublicKey []byte) error
 }
 
+// GroupAuthority reports which accounts the server lists as members of the
+// group of a conversation.
+//
+// The server owns who takes part in a group: an account that is no longer a
+// member of the group must leave it, and an account that is not a member of
+// the group may not join it.
+//
+// An implementation must fail instead of reporting an empty group when the
+// membership cannot be read: a membership that could not be read is never
+// read as "no account is a member".
+type GroupAuthority interface {
+	// AccountsInGroup returns the accounts of accounts that the server
+	// currently lists as members of the group of conversationID.
+	AccountsInGroup(ctx context.Context, conversationID string, accounts []string) ([]string, error)
+}
+
 // Config configures an Engine.
 type Config struct {
 	// Local is the account and device this engine acts for.
@@ -141,6 +161,10 @@ type Config struct {
 	KeyPackageTTL time.Duration
 	// PageLimit bounds one directory page. Zero means defaultPageLimit.
 	PageLimit int32
+	// GroupAuthority is the membership the server lists for a group. An
+	// engine without one is refused: a membership this device cannot read
+	// would let it accept a change the server never made.
+	GroupAuthority GroupAuthority
 	// Now is the clock. Tests replace it.
 	Now func() time.Time
 }
@@ -174,6 +198,7 @@ type Opened struct {
 type Engine struct {
 	device crypto.MLSStateDevice
 	dir    Directory
+	groups GroupAuthority
 
 	local       crypto.LocalContext
 	cipherSuite string
@@ -201,6 +226,9 @@ func NewEngine(device crypto.MLSStateDevice, dir Directory, cfg Config) (*Engine
 	}
 	if dir == nil {
 		return nil, fmt.Errorf("e2eemls: %w: no device directory", crypto.ErrNotReady)
+	}
+	if cfg.GroupAuthority == nil {
+		return nil, fmt.Errorf("e2eemls: %w: no group authority", crypto.ErrNotReady)
 	}
 	if cfg.CipherSuite != CipherSuite {
 		return nil, fmt.Errorf("e2eemls: %w: this build speaks %q only, not %q",
@@ -230,6 +258,7 @@ func NewEngine(device crypto.MLSStateDevice, dir Directory, cfg Config) (*Engine
 	return &Engine{
 		device:      device,
 		dir:         dir,
+		groups:      cfg.GroupAuthority,
 		local:       cfg.Local,
 		cipherSuite: cfg.CipherSuite,
 		ttl:         ttl,
@@ -392,10 +421,17 @@ func (e *Engine) JoinGroup(ctx context.Context, welcome []byte) (string, error) 
 // The KeyPackage is bound to the device the directory names before it is
 // used: it must name that device in its credential and it must be signed by
 // the MLS signature key the authenticated directory entry binds.
+//
+// The account of the device must be a member of the group the server lists:
+// this device does not produce a change the server does not sanction, and no
+// key material is spent on a device that may not take part.
 func (e *Engine) AddMember(ctx context.Context, conversationID, targetUserID, targetDeviceID string) ([]byte, []byte, error) {
 	groupID, err := GroupID(conversationID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := e.requireGroupMember(ctx, targetUserID, e.membershipOf(conversationID)); err != nil {
+		return nil, nil, fmt.Errorf("e2eemls: device %q of %q may not be added: %w", targetDeviceID, targetUserID, err)
 	}
 	entry, err := e.entryFor(ctx, targetUserID, targetDeviceID)
 	if err != nil {
@@ -447,8 +483,10 @@ func (e *Engine) AddMember(ctx context.Context, conversationID, targetUserID, ta
 // returns the Commit every remaining member must process.
 //
 // The device may be removed only when its own account revoked it and this
-// device verified the evidence: a member may not remove a device of another
-// account, and a device that merely left the directory is not evidence.
+// device verified the evidence, or when the server no longer lists its
+// account as a member of the group: a member may not remove a device of an
+// account that is still a member of the group, and a device that merely left
+// the directory is not evidence.
 func (e *Engine) RemoveMember(ctx context.Context, conversationID, targetUserID, targetDeviceID string) ([]byte, error) {
 	groupID, err := GroupID(conversationID)
 	if err != nil {
@@ -458,7 +496,7 @@ func (e *Engine) RemoveMember(ctx context.Context, conversationID, targetUserID,
 	if err != nil {
 		return nil, err
 	}
-	if err := e.revocationCovers(ctx, targetUserID, targetDeviceID); err != nil {
+	if err := e.removalAuthorized(ctx, targetUserID, targetDeviceID, e.membershipOf(conversationID)); err != nil {
 		return nil, fmt.Errorf("e2eemls: device %q of %q may not be removed: %w", targetDeviceID, targetUserID, err)
 	}
 	return e.device.RemoveMember(ctx, groupID, identity)

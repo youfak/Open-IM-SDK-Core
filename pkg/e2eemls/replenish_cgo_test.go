@@ -72,9 +72,10 @@ func newInventoryEngine(t *testing.T, dir *inventoryDirectory, userID, deviceID 
 		t.Fatalf("OpenMLSDevice: %v", err)
 	}
 	engine, err := NewEngine(device, dir, Config{
-		Local:       crypto.LocalContext{UserID: userID, DeviceID: deviceID},
-		CipherSuite: CipherSuite,
-		Now:         func() time.Time { return time.UnixMilli(dir.nowMs) },
+		Local:          crypto.LocalContext{UserID: userID, DeviceID: deviceID},
+		CipherSuite:    CipherSuite,
+		GroupAuthority: newFakeGroupAuthority(),
+		Now:            func() time.Time { return time.UnixMilli(dir.nowMs) },
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
