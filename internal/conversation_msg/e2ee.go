@@ -179,7 +179,7 @@ func (c *Conversation) sealOutbound(ctx context.Context, ws *sdkws.MsgData, conv
 			return fmt.Errorf("conversation_msg: the group message was not encrypted: %w", err)
 		}
 		if hasAttachments {
-			if err := c.persistAttachmentSecrets(ctx, conversationID, ws.ClientMsgID, attachments); err != nil {
+			if err := c.persistAttachmentSecrets(ctx, conversationID, ws.ClientMsgID, attachments, AttachmentBinding{SenderUserID: env.SenderUserID, SenderDeviceID: env.SenderDeviceID}); err != nil {
 				return fmt.Errorf("%w: message %q carries attachment secrets this device could not keep: %w",
 					ErrE2EERejected, ws.ClientMsgID, err)
 			}
@@ -211,7 +211,7 @@ func (c *Conversation) sealOutbound(ctx context.Context, ws *sdkws.MsgData, conv
 		return fmt.Errorf("conversation_msg: the message was not encrypted: %w", err)
 	}
 	if hasAttachments {
-		if err := c.persistAttachmentSecrets(ctx, conversationID, ws.ClientMsgID, attachments); err != nil {
+		if err := c.persistAttachmentSecrets(ctx, conversationID, ws.ClientMsgID, attachments, AttachmentBinding{SenderUserID: env.SenderUserID, SenderDeviceID: env.SenderDeviceID}); err != nil {
 			return fmt.Errorf("%w: message %q carries attachment secrets this device could not keep: %w",
 				ErrE2EERejected, ws.ClientMsgID, err)
 		}
@@ -308,7 +308,7 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 		}
 		// The secrets are kept before the message is delivered: a message
 		// whose attachment this device can never open again is refused.
-		if err := c.persistAttachmentSecrets(ctx, conversationID, v.ClientMsgID, attachments); err != nil {
+		if err := c.persistAttachmentSecrets(ctx, conversationID, v.ClientMsgID, attachments, AttachmentBinding{SenderUserID: env.SenderUserID, SenderDeviceID: env.SenderDeviceID}); err != nil {
 			return inbound{Skip: true, Err: fmt.Errorf("%w: message %q carries attachment secrets this device could not keep: %w",
 				ErrE2EERejected, v.ClientMsgID, err)}
 		}
@@ -348,7 +348,7 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 	}
 	// The secrets are kept before the message is delivered: a message whose
 	// attachment this device can never open again is refused.
-	if err := c.persistAttachmentSecrets(ctx, conversationID, v.ClientMsgID, attachments); err != nil {
+	if err := c.persistAttachmentSecrets(ctx, conversationID, v.ClientMsgID, attachments, AttachmentBinding{SenderUserID: env.SenderUserID, SenderDeviceID: env.SenderDeviceID}); err != nil {
 		return inbound{Skip: true, Err: fmt.Errorf("%w: message %q carries attachment secrets this device could not keep: %w",
 			ErrE2EERejected, v.ClientMsgID, err)}
 	}

@@ -13,7 +13,9 @@ import (
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eebody"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eesignal"
 	pbattachment "github.com/openimsdk/protocol/attachment"
+	pbe2ee "github.com/openimsdk/protocol/e2ee"
 )
 
 // The secrets of the attachments of a message are the only material this
@@ -41,8 +43,15 @@ func TestSealOutboundIndexesTheObjectsOfTheMessage(t *testing.T) {
 	if indexed[0].conversationID != "si_user-a_user-b" || indexed[0].clientMsgID != ws.ClientMsgID {
 		t.Fatalf("the objects were recorded under the wrong message: %+v", indexed[0])
 	}
-	if len(indexed[0].objectIDs) != 1 || indexed[0].objectIDs[0] != attachment.ObjectID {
-		t.Fatalf("the recorded objects are wrong: %+v", indexed[0].objectIDs)
+	if len(indexed[0].objects) != 1 ||
+		indexed[0].objects[0].ObjectID != attachment.ObjectID ||
+		indexed[0].objects[0].Index != 0 {
+		t.Fatalf("the recorded objects are wrong: %+v", indexed[0].objects)
+	}
+	// The container is bound to the device that sealed it, so the record must
+	// name that device and not merely the object.
+	if indexed[0].binding.SenderUserID != "user-a" || indexed[0].binding.SenderDeviceID != "device-a" {
+		t.Fatalf("the recorded binding is wrong: %+v", indexed[0].binding)
 	}
 }
 
@@ -85,8 +94,56 @@ func TestOpenInboundIndexesTheObjectsOfTheMessage(t *testing.T) {
 	if indexed[0].conversationID != "si_user-a_user-b" || indexed[0].clientMsgID != v.ClientMsgID {
 		t.Fatalf("the objects were recorded under the wrong message: %+v", indexed[0])
 	}
-	if len(indexed[0].objectIDs) != 1 || indexed[0].objectIDs[0] != bodyTestAttachment().ObjectID {
-		t.Fatalf("the recorded objects are wrong: %+v", indexed[0].objectIDs)
+	if len(indexed[0].objects) != 1 ||
+		indexed[0].objects[0].ObjectID != bodyTestAttachment().ObjectID ||
+		indexed[0].objects[0].Index != 0 {
+		t.Fatalf("the recorded objects are wrong: %+v", indexed[0].objects)
+	}
+	// A receiver opens the container with the sender device the envelope
+	// authenticated, so the record must carry it.
+	if indexed[0].binding.SenderUserID != "user-b" || indexed[0].binding.SenderDeviceID != "device-b" {
+		t.Fatalf("the recorded binding is wrong: %+v", indexed[0].binding)
+	}
+}
+
+// A container is bound to the device that sealed it. A message whose envelope
+// names no device would be kept as an object this device could never open
+// again, so it is refused instead of being delivered.
+func TestOpenInboundRefusesAnAttachmentWithoutASenderDevice(t *testing.T) {
+	c := newConversationWith(E2EEPolicy{Engine: openingEngine(t), Required: true})
+	store := newMemoryAttachmentSecretStore()
+	c.SetAttachmentSecretStore(store)
+	v := inboundMessage()
+	v.Attachments = []*pbattachment.AttachmentDescriptor{bodyTestDescriptor()}
+	v.E2EeEnvelope.SenderDeviceID = ""
+
+	got := c.openInbound(context.Background(), "si_user-a_user-b", v)
+	if !got.Skip || got.Err == nil {
+		t.Fatalf("a message whose attachments carry no sender device was delivered: %+v", got)
+	}
+	if !errors.Is(got.Err, ErrE2EERejected) {
+		t.Fatalf("err = %v, want ErrE2EERejected", got.Err)
+	}
+	if len(store.all()) != 0 || len(store.allIndexed()) != 0 {
+		t.Fatalf("a secret was kept for a message that must not be delivered")
+	}
+}
+
+func TestSealOutboundRefusesAnAttachmentWithoutASenderDevice(t *testing.T) {
+	env := validEnvelope("user-a", "device-a", "si_user-a_user-b")
+	env.SenderDeviceID = ""
+	engine := &fakeEngine{seal: func(e2eesignal.Message) (*pbe2ee.EncryptedEnvelope, error) { return env, nil }}
+	c := newConversationWith(E2EEPolicy{Engine: engine, Required: true})
+	ws := outboundMessage()
+	if err := c.SetOutboundAttachmentSecrets(ws.ClientMsgID, []e2eebody.Attachment{bodyTestAttachment()}); err != nil {
+		t.Fatalf("SetOutboundAttachmentSecrets: %v", err)
+	}
+
+	if err := c.sealOutbound(context.Background(), ws, "si_user-a_user-b"); err == nil {
+		t.Fatalf("a message whose attachments carry no sender device was sent")
+	}
+	if ws.GetE2EeEnvelope() != nil {
+		t.Fatalf("an envelope was bound to a message that must not be sent")
 	}
 }
 

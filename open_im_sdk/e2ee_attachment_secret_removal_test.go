@@ -28,7 +28,9 @@ func TestAttachmentSecretStoreAdapterRemovesTheSecretsOfAMessage(t *testing.T) {
 	adapter := newAttachmentSecretStore(store)
 	want := attachmentSecretSample()
 
-	if err := adapter.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1", []string{want.ObjectID}); err != nil {
+	if err := adapter.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1",
+		conv.AttachmentBinding{SenderUserID: "user-a", SenderDeviceID: "device-a"},
+		[]conv.AttachmentObjectRef{{ObjectID: want.ObjectID, Index: 0}}); err != nil {
 		t.Fatalf("IndexMessageAttachmentSecrets: %v", err)
 	}
 	if err := adapter.SaveAttachmentSecret(ctx, "si_user-a_user-b", "client-msg-1", want); err != nil {
@@ -50,7 +52,9 @@ func TestAttachmentSecretStoreAdapterRefusesTheRecordAndTheRemovalWithoutAStore(
 	ctx := context.Background()
 
 	var nilAdapter *attachmentSecretStore
-	if err := nilAdapter.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1", []string{"object-1"}); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {
+	if err := nilAdapter.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1",
+		conv.AttachmentBinding{SenderUserID: "user-a", SenderDeviceID: "device-a"},
+		[]conv.AttachmentObjectRef{{ObjectID: "object-1"}}); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {
 		t.Fatalf("err = %v, want ErrNoAttachmentSecretStore", err)
 	}
 	if err := nilAdapter.DeleteMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1"); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {
@@ -58,7 +62,9 @@ func TestAttachmentSecretStoreAdapterRefusesTheRecordAndTheRemovalWithoutAStore(
 	}
 
 	empty := &attachmentSecretStore{}
-	if err := empty.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1", []string{"object-1"}); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {
+	if err := empty.IndexMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1",
+		conv.AttachmentBinding{SenderUserID: "user-a", SenderDeviceID: "device-a"},
+		[]conv.AttachmentObjectRef{{ObjectID: "object-1"}}); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {
 		t.Fatalf("err = %v, want ErrNoAttachmentSecretStore", err)
 	}
 	if err := empty.DeleteMessageAttachmentSecrets(ctx, "si_user-a_user-b", "client-msg-1"); !errors.Is(err, conv.ErrNoAttachmentSecretStore) {

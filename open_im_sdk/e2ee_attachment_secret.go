@@ -54,12 +54,20 @@ func (s *attachmentSecretStore) SaveAttachmentSecret(ctx context.Context, conver
 }
 
 // IndexMessageAttachmentSecrets records the object references of the secrets
-// of one message.
-func (s *attachmentSecretStore) IndexMessageAttachmentSecrets(ctx context.Context, conversationID, clientMsgID string, objectIDs []string) error {
+// of one message, the position each of them holds in it, and the sender device
+// the message was sealed by.
+func (s *attachmentSecretStore) IndexMessageAttachmentSecrets(ctx context.Context, conversationID, clientMsgID string,
+	binding conv.AttachmentBinding, objects []conv.AttachmentObjectRef) error {
 	if s == nil || s.store == nil {
 		return conv.ErrNoAttachmentSecretStore
 	}
-	if err := s.store.IndexMessage(ctx, conversationID, clientMsgID, objectIDs); err != nil {
+	refs := make([]attachmentsecret.ObjectRef, 0, len(objects))
+	for _, object := range objects {
+		refs = append(refs, attachmentsecret.ObjectRef{ObjectID: object.ObjectID, Index: object.Index})
+	}
+	err := s.store.IndexMessage(ctx, conversationID, clientMsgID,
+		attachmentsecret.Binding{SenderUserID: binding.SenderUserID, SenderDeviceID: binding.SenderDeviceID}, refs)
+	if err != nil {
 		return fmt.Errorf("open_im_sdk: the objects of the attachment secrets were not recorded: %w", err)
 	}
 	return nil

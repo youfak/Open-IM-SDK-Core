@@ -32,7 +32,8 @@ type savedAttachmentSecret struct {
 type indexedMessage struct {
 	conversationID string
 	clientMsgID    string
-	objectIDs      []string
+	binding        AttachmentBinding
+	objects        []AttachmentObjectRef
 }
 
 // removedMessage is one message whose secrets were removed.
@@ -66,7 +67,8 @@ func (m *memoryAttachmentSecretStore) SaveAttachmentSecret(_ context.Context, co
 	return nil
 }
 
-func (m *memoryAttachmentSecretStore) IndexMessageAttachmentSecrets(_ context.Context, conversationID, clientMsgID string, objectIDs []string) error {
+func (m *memoryAttachmentSecretStore) IndexMessageAttachmentSecrets(_ context.Context, conversationID, clientMsgID string,
+	binding AttachmentBinding, objects []AttachmentObjectRef) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failIndex != nil {
@@ -75,7 +77,8 @@ func (m *memoryAttachmentSecretStore) IndexMessageAttachmentSecrets(_ context.Co
 	m.indexed = append(m.indexed, indexedMessage{
 		conversationID: conversationID,
 		clientMsgID:    clientMsgID,
-		objectIDs:      append([]string(nil), objectIDs...),
+		binding:        binding,
+		objects:        append([]AttachmentObjectRef(nil), objects...),
 	})
 	return nil
 }
