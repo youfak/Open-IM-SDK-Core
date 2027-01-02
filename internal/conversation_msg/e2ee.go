@@ -240,6 +240,10 @@ type inbound struct {
 	// Attachments holds the attachment secrets that travelled inside the
 	// encrypted body. They are never part of the wire message.
 	Attachments []e2eebody.Attachment
+	// Recoverable means this device may still open the message later: the
+	// refusal waits for an engine or for state this device does not hold yet,
+	// so the sync cursor must not walk over the message.
+	Recoverable bool
 	// Err is the reason of a refusal. It carries no body and no ciphertext.
 	Err error
 }
@@ -282,7 +286,7 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 			return inbound{Skip: true, Err: fmt.Errorf("%w: a group message must carry an mls envelope", ErrE2EERejected)}
 		}
 		if p.MLSEngine == nil {
-			return inbound{Skip: true, Err: ErrE2EENotReady}
+			return inbound{Skip: true, Recoverable: true, Err: ErrE2EENotReady}
 		}
 		// A control message changes the group of this device. It is never
 		// delivered, stored or announced as a chat message.
@@ -321,7 +325,7 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 		return inbound{Skip: true, Err: fmt.Errorf("%w: a single chat must carry a signal envelope", ErrE2EERejected)}
 	}
 	if p.Engine == nil {
-		return inbound{Skip: true, Err: ErrE2EENotReady}
+		return inbound{Skip: true, Recoverable: true, Err: ErrE2EENotReady}
 	}
 
 	opened, err := p.Engine.Decrypt(ctx, env)

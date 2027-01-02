@@ -63,6 +63,11 @@ type MsgSyncer struct {
 	// nil in production; tests set it to model the server's range semantics
 	// without a websocket.
 	puller seqRangePuller
+
+	// refusalMu guards refusalSeqs and refusalStore.
+	refusalMu    sync.Mutex
+	refusalSeqs  map[string]map[int64]struct{}
+	refusalStore refusalFloorStore
 }
 
 func (m *MsgSyncer) SetLoginUserID(loginUserID string) {
@@ -71,6 +76,9 @@ func (m *MsgSyncer) SetLoginUserID(loginUserID string) {
 
 func (m *MsgSyncer) SetDataBase(db db_interface.DataBase) {
 	m.db = db
+	if store, ok := db.(refusalFloorStore); ok {
+		m.SetRefusalStore(store)
+	}
 }
 
 // NewMsgSyncer creates a new instance of the message synchronizer.
@@ -160,6 +168,11 @@ func (m *MsgSyncer) LoadSeq(ctx context.Context) error {
 	}
 	for _, notificationSeq := range notificationSeqs {
 		m.syncedMaxSeqs[notificationSeq.ConversationID] = notificationSeq.Seq
+	}
+	// The refusals are read after the cursors are rebuilt from the stored
+	// messages, which lie past a message this device could not open yet.
+	if err := m.LoadRefusalFloors(ctx); err != nil {
+		logRefusalFloorLoadFailure(ctx, err)
 	}
 	log.ZDebug(ctx, "loadSeq", "syncedMaxSeqs", m.syncedMaxSeqs)
 	return nil
@@ -417,6 +430,7 @@ func (m *MsgSyncer) pushTriggerAndSync(ctx context.Context, pushMessages map[str
 			log.ZDebug(ctx, "trigger msgs", "conversationID", conversationID, "msgs", logValue(storageMsgs))
 			res[conversationID] = &sdkws.PullMsgs{Msgs: storageMsgs}
 			m.syncedMaxSeqs[conversationID] = lastSeq
+			m.clampCursor(conversationID)
 		} else if lastSeq > m.syncedMaxSeqs[conversationID] {
 			// must pull message when message type is notification
 			needSyncSeqMap[conversationID] = [2]int64{
@@ -736,6 +750,7 @@ func (m *MsgSyncer) advanceSyncedSeqs(ctx context.Context, chunks []pullChunk, r
 		if chunk.end > m.syncedMaxSeqs[chunk.conversationID] {
 			m.syncedMaxSeqs[chunk.conversationID] = chunk.end
 		}
+		m.clampCursor(chunk.conversationID)
 	}
 }
 

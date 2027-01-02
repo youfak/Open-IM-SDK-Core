@@ -482,6 +482,7 @@ func (c *Conversation) pullMessageIntoTable(ctx context.Context, pullMsgData map
 		accepted := make([]*sdkws.MsgData, 0, len(msgs.Msgs))
 		for _, v := range msgs.Msgs {
 			in := c.openInbound(ctx, conversationID, v)
+			c.reportInbound(ctx, conversationID, v, in)
 			if in.Skip {
 				logInboundSkip(ctx, conversationID, v, in)
 				continue

@@ -125,6 +125,15 @@ type Conversation struct {
 	// peerDirectoryObserver looks at the device directory of one account this
 	// device talks to. It is nil until it is wired.
 	peerDirectoryObserver func(ctx context.Context, peerUserID string) error
+
+	// inboundReportMu guards inboundRefusalReporter and inboundOpenedReporter.
+	inboundReportMu sync.RWMutex
+	// inboundRefusalReporter tells the sync cursor which sequence this device
+	// could not open yet, so that the cursor does not walk over it.
+	inboundRefusalReporter func(ctx context.Context, conversationID string, seq int64)
+	// inboundOpenedReporter tells the sync cursor which sequence this device
+	// opened, so that a refusal of it no longer holds the conversation back.
+	inboundOpenedReporter func(ctx context.Context, conversationID string, seq int64)
 }
 
 func (c *Conversation) ConversationEventQueue() chan common.Cmd2Value {
@@ -180,6 +189,42 @@ func (c *Conversation) SetDeviceRevocationTrigger(trigger func()) {
 // then incomplete.
 func (c *Conversation) SetPeerDirectoryObserver(observer func(ctx context.Context, peerUserID string) error) {
 	c.peerDirectoryObserver = observer
+}
+
+// SetInboundRefusalReporter installs the callback that tells the sync cursor
+// which sequence this device could not open yet.
+func (c *Conversation) SetInboundRefusalReporter(reporter func(ctx context.Context, conversationID string, seq int64)) {
+	c.inboundReportMu.Lock()
+	c.inboundRefusalReporter = reporter
+	c.inboundReportMu.Unlock()
+}
+
+// SetInboundOpenedReporter installs the callback that tells the sync cursor
+// which sequence this device opened.
+func (c *Conversation) SetInboundOpenedReporter(reporter func(ctx context.Context, conversationID string, seq int64)) {
+	c.inboundReportMu.Lock()
+	c.inboundOpenedReporter = reporter
+	c.inboundReportMu.Unlock()
+}
+
+// reportInbound tells the sync cursor what the boundary decided about one
+// message. It carries identifiers and a sequence only, never a body.
+func (c *Conversation) reportInbound(ctx context.Context, conversationID string, v *sdkws.MsgData, in inbound) {
+	if v == nil || v.Seq <= 0 {
+		return
+	}
+	c.inboundReportMu.RLock()
+	refusal, opened := c.inboundRefusalReporter, c.inboundOpenedReporter
+	c.inboundReportMu.RUnlock()
+	if in.Skip {
+		if in.Recoverable && refusal != nil {
+			refusal(ctx, conversationID, v.Seq)
+		}
+		return
+	}
+	if opened != nil {
+		opened(ctx, conversationID, v.Seq)
+	}
 }
 
 func NewConversation(
@@ -342,6 +387,7 @@ func (c *Conversation) doMsgNew(c2v common.Cmd2Value) {
 
 		for _, v := range msgs.Msgs {
 			in := c.openInbound(ctx, conversationID, v)
+			c.reportInbound(ctx, conversationID, v, in)
 			if in.Skip {
 				logInboundSkip(ctx, conversationID, v, in)
 				continue
@@ -614,6 +660,7 @@ func (c *Conversation) doMsgSyncByReinstalled(c2v common.Cmd2Value) {
 		for _, v := range msgs.Msgs {
 
 			in := c.openInbound(ctx, conversationID, v)
+			c.reportInbound(ctx, conversationID, v, in)
 			if in.Skip {
 				logInboundSkip(ctx, conversationID, v, in)
 				continue

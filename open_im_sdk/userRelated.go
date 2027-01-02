@@ -98,6 +98,19 @@ func (u *UserContext) initResources() {
 	u.msgSyncer = interaction.NewMsgSyncer(u.conversationEventQueue, u.msgSyncerCh, u.longConnMgr)
 	u.conversation = conv.NewConversation(u.longConnMgr, u.msgSyncerCh, u.conversationEventQueue,
 		u.relation, u.group, u.user, u.file)
+	// A message the boundary could not open yet must be pulled again, and the
+	// sync cursor is the only thing that asks for it. The refusals and the
+	// opened sequences are therefore reported to the syncer.
+	u.conversation.SetInboundRefusalReporter(func(ctx context.Context, conversationID string, seq int64) {
+		if err := u.msgSyncer.ReportRecoverableRefusal(ctx, conversationID, seq); err != nil {
+			log.ZWarn(ctx, "a recoverable refusal was not recorded", err, "conversationID", conversationID, "seq", seq)
+		}
+	})
+	u.conversation.SetInboundOpenedReporter(func(ctx context.Context, conversationID string, seq int64) {
+		if err := u.msgSyncer.ReportOpenedMessage(ctx, conversationID, seq); err != nil {
+			log.ZWarn(ctx, "an opened message was not recorded", err, "conversationID", conversationID, "seq", seq)
+		}
+	})
 	u.setListener(ctx)
 	// A client never sends in the clear. There is no policy to confirm before
 	// an account is enrolled, so the message path refuses until encryption is
