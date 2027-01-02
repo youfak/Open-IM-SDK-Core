@@ -63,14 +63,14 @@ type E2EEAttachmentSource struct {
 //
 // It carries no key: the key stays in the protected storage of this device.
 type E2EEAttachment struct {
-	ObjectID         string
-	FileName         string
-	MIMEType         string
-	Index            uint64
-	ContainerVersion uint32
-	ChunkSize        uint32
-	CiphertextLength uint64
-	PlaintextLength  uint64
+	ObjectID         string `json:"objectID"`
+	FileName         string `json:"fileName"`
+	MIMEType         string `json:"mimeType"`
+	Index            uint64 `json:"index"`
+	ContainerVersion uint32 `json:"containerVersion"`
+	ChunkSize        uint32 `json:"chunkSize"`
+	CiphertextLength uint64 `json:"ciphertextLength"`
+	PlaintextLength  uint64 `json:"plaintextLength"`
 }
 
 // SendE2EEAttachment seals and uploads every source and then sends one
