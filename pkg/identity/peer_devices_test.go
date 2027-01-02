@@ -117,12 +117,65 @@ func TestARecordOfAnotherAccountOrDeviceIsNotVisible(t *testing.T) {
 		}
 	}
 
-	// The peer of one device is not the peer of another.
+	// The peer of one device is not the peer of another: recording dave must
+	// leave the record of bob exactly as it was instead of replacing it or
+	// merging into it.
 	if err := alice.SavePeerDevices(context.Background(), "dave", map[string]string{"dave-1": "cc"}); err != nil {
 		t.Fatalf("SavePeerDevices: %v", err)
 	}
-	if _, known, err := alice.LoadPeerDevices(context.Background(), "bob"); err != nil || !known {
+	devices, known, err := alice.LoadPeerDevices(context.Background(), "bob")
+	if err != nil || !known {
 		t.Fatalf("the record of bob must be untouched, known=%v err=%v", known, err)
+	}
+	if len(devices) != 1 || devices["bob-1"] != "aa" {
+		t.Fatalf("the record of bob must still be its own, got %+v", devices)
+	}
+	if storage.keyCount() != 2 {
+		t.Fatalf("every peer must have a record of its own, got %d keys", storage.keyCount())
+	}
+}
+
+// TestTheKeyOfARecordCarriesNoIdentifier pins that the key a record is stored
+// under is derived and carries none of the three identifiers it is derived
+// from: whoever can read the keys of a protected store learns nothing about
+// which accounts are recorded in it.
+func TestTheKeyOfARecordCarriesNoIdentifier(t *testing.T) {
+	storage := newMemStore()
+	store := newPeerStore(t, storage, "alice", "alice-1")
+
+	if err := store.SavePeerDevices(context.Background(), "bob", map[string]string{"bob-1": "aa"}); err != nil {
+		t.Fatalf("SavePeerDevices: %v", err)
+	}
+	if err := store.SavePeerDevices(context.Background(), "dave", map[string]string{"dave-1": "cc"}); err != nil {
+		t.Fatalf("SavePeerDevices: %v", err)
+	}
+
+	const prefix = "e2ee.peer.devices.v1."
+	keys := storage.keys()
+	if len(keys) != 2 {
+		t.Fatalf("every peer must have a key of its own, got %v", keys)
+	}
+	for _, key := range keys {
+		if !strings.HasPrefix(key, prefix) {
+			t.Fatalf("key %q must start with %q", key, prefix)
+		}
+		digest := strings.TrimPrefix(key, prefix)
+		if len(digest) != 64 {
+			t.Fatalf("key %q must carry a 64 character digest, got %d characters", key, len(digest))
+		}
+		for _, r := range digest {
+			if !strings.ContainsRune("0123456789abcdef", r) {
+				t.Fatalf("key %q must carry lowercase hexadecimal only", key)
+			}
+		}
+		for _, identifier := range []string{"alice", "alice-1", "bob", "dave"} {
+			if strings.Contains(key, identifier) {
+				t.Fatalf("key %q must carry no identifier, found %q", key, identifier)
+			}
+		}
+	}
+	if keys[0] == keys[1] {
+		t.Fatal("two peers must never share a key")
 	}
 }
 
@@ -170,14 +223,22 @@ func TestADamagedRecordIsNeverReportedAsMissing(t *testing.T) {
 // later refuse to read is never written, so a device cannot end up holding a
 // record it can no longer account for.
 func TestARecordLargerThanTheBoundIsRefused(t *testing.T) {
-	store := newPeerStore(t, newMemStore(), "alice", "alice-1")
+	storage := newMemStore()
+	store := newPeerStore(t, storage, "alice", "alice-1")
 
 	devices := make(map[string]string, 40000)
 	for i := 0; i < 40000; i++ {
 		devices[strings.Repeat("d", 6)+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+string(rune('a'+(i/676)%26))+string(rune('a'+(i/17576)%26))] = strings.Repeat("k", 32)
 	}
-	if err := store.SavePeerDevices(context.Background(), "bob", devices); err == nil {
+	err := store.SavePeerDevices(context.Background(), "bob", devices)
+	if err == nil {
 		t.Fatal("a record larger than the bound must be refused")
+	}
+	if !errors.Is(err, identity.ErrInvalidRecord) {
+		t.Fatalf("error = %v, want ErrInvalidRecord", err)
+	}
+	if storage.keyCount() != 0 {
+		t.Fatalf("a refused record must not be written, got %d keys", storage.keyCount())
 	}
 }
 
