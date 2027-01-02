@@ -1,9 +1,12 @@
 package e2eepush
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/openimsdk/protocol/sdkws"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 // The push information of one message.
@@ -78,5 +81,65 @@ func TestHasTextReportsWhatAnApplicationWrote(t *testing.T) {
 		if !HasText(p) {
 			t.Fatalf("%s must be reported as text", name)
 		}
+	}
+}
+
+// TestSanitizedReturnsAValueOfItsOwn pins that the two sides share nothing:
+// what is written into the result must not reach the push information of
+// the caller, and what the caller writes afterwards must not reach the
+// result.
+func TestSanitizedReturnsAValueOfItsOwn(t *testing.T) {
+	info := callerPushInfo()
+
+	got := Sanitized(info)
+
+	if got == info {
+		t.Fatal("Sanitized handed back the push information of the caller")
+	}
+	got.IOSPushSound = "written into the result"
+	if info.IOSPushSound != "ding.caf" || !info.IOSBadgeCount {
+		t.Fatalf("writing the result changed the push information of the caller: %+v", info)
+	}
+
+	info.IOSPushSound = "written by the caller afterwards"
+	info.IOSBadgeCount = false
+	if got.IOSPushSound != "written into the result" || !got.IOSBadgeCount {
+		t.Fatalf("the result still shares state with the caller: %+v", got)
+	}
+}
+
+// TestSanitizedDropsTheFieldsThisBuildDoesNotKnow pins that a field a newer
+// build added cannot carry the body of a message through this one:
+// protobuf keeps a field it does not know and writes it back out, so the
+// result must hold none of it.
+func TestSanitizedDropsTheFieldsThisBuildDoesNotKnow(t *testing.T) {
+	const body = "a body a newer build wrote"
+	// Field 99 is not a field of OfflinePushInfo in this build.
+	raw, err := proto.Marshal(&sdkws.OfflinePushInfo{IOSPushSound: "ding.caf"})
+	if err != nil {
+		t.Fatalf("marshal the known fields: %v", err)
+	}
+	raw = protowire.AppendTag(raw, 99, protowire.BytesType)
+	raw = protowire.AppendBytes(raw, []byte(body))
+
+	var info sdkws.OfflinePushInfo
+	if err := proto.Unmarshal(raw, &info); err != nil {
+		t.Fatalf("unmarshal the fixture: %v", err)
+	}
+	if len(info.ProtoReflect().GetUnknown()) == 0 {
+		t.Fatal("the fixture carries no field this build does not know")
+	}
+
+	got := Sanitized(&info)
+
+	if unknown := got.ProtoReflect().GetUnknown(); len(unknown) != 0 {
+		t.Fatalf("a field this build does not know survived: %x", unknown)
+	}
+	wire, err := proto.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal the result: %v", err)
+	}
+	if bytes.Contains(wire, []byte(body)) {
+		t.Fatalf("the result still carries %q on the wire: %x", body, wire)
 	}
 }

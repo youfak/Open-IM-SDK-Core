@@ -5,10 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/openimsdk/openim-sdk-core/v3/open_im_sdk_callback"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/converter"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eesignal"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/utils"
 	"github.com/openimsdk/openim-sdk-core/v3/sdk_struct"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 	pbmsg "github.com/openimsdk/protocol/msg"
@@ -239,5 +242,209 @@ func TestARewriteOfASentMessageIsStillAppliedWithoutEncryption(t *testing.T) {
 	}
 	if store.updated[0].Content != `{"text":"rewritten by the server"}` {
 		t.Fatalf("the store received %q, want the body the server sent", store.updated[0].Content)
+	}
+}
+
+// A session without encryption is entitled to what the server sends: the
+// refusals above must not cost it the rewrite of a stored message or the
+// packets of a streaming message.
+
+// stubRewriteMsgListener records the rewrites the layer announced.
+type stubRewriteMsgListener struct {
+	open_im_sdk_callback.OnAdvancedMsgListener
+	modified []string
+}
+
+func (s *stubRewriteMsgListener) OnMessageModified(message string) {
+	s.modified = append(s.modified, message)
+}
+
+// stubRewriteConversationListener records the conversations the layer changed.
+type stubRewriteConversationListener struct {
+	open_im_sdk_callback.OnConversationListener
+	changed []string
+}
+
+func (s *stubRewriteConversationListener) OnConversationChanged(conversations string) {
+	s.changed = append(s.changed, conversations)
+}
+
+// stubServerRewriteDB serves the one message a rewrite reads and records
+// what the layer wrote. Every method it does not implement is the embedded
+// nil interface, so a call to one of them panics.
+type stubServerRewriteDB struct {
+	db_interface.DataBase
+	message      *model_struct.LocalChatLog
+	conversation *model_struct.LocalConversation
+	updated      []*model_struct.LocalChatLog
+	columns      map[string]interface{}
+}
+
+func (s *stubServerRewriteDB) GetMessage(_ context.Context, _, _ string) (*model_struct.LocalChatLog, error) {
+	return s.message, nil
+}
+
+func (s *stubServerRewriteDB) GetMessageBySeq(_ context.Context, _ string, _ int64) (*model_struct.LocalChatLog, error) {
+	return s.message, nil
+}
+
+func (s *stubServerRewriteDB) UpdateMessage(_ context.Context, _ string, message *model_struct.LocalChatLog) error {
+	s.updated = append(s.updated, message)
+	return nil
+}
+
+func (s *stubServerRewriteDB) GetConversation(_ context.Context, _ string) (*model_struct.LocalConversation, error) {
+	return s.conversation, nil
+}
+
+func (s *stubServerRewriteDB) UpdateColumnsConversation(_ context.Context, _ string, args map[string]interface{}) error {
+	s.columns = args
+	return nil
+}
+
+// newRewriteConversation builds a session without encryption that holds one
+// stored message and whose conversation previews exactly that message.
+func newRewriteConversation(message *model_struct.LocalChatLog) (*Conversation, *stubServerRewriteDB, *stubRewriteMsgListener, *stubRewriteConversationListener) {
+	store := &stubServerRewriteDB{
+		message: message,
+		conversation: &model_struct.LocalConversation{
+			ConversationID: "si_user-a_user-b",
+			LatestMsg:      utils.StructToJsonString(converter.LocalChatLogToMsgStruct(message)),
+		},
+	}
+	msgListener := &stubRewriteMsgListener{}
+	conversationListener := &stubRewriteConversationListener{}
+	c := newConversationWith(E2EEPolicy{})
+	c.SetDataBase(store)
+	c.SetMsgListener(func() open_im_sdk_callback.OnAdvancedMsgListener { return msgListener })
+	c.ConversationListener = func() open_im_sdk_callback.OnConversationListener { return conversationListener }
+	c.streamHandler = newStreamHandler(c)
+	return c, store, msgListener, conversationListener
+}
+
+// previewOf returns the message the conversation previews after a rewrite.
+func previewOf(t *testing.T, store *stubServerRewriteDB) *sdk_struct.MsgStruct {
+	t.Helper()
+	raw, ok := store.columns["latest_msg"].(string)
+	if !ok {
+		t.Fatalf("the preview of the conversation was not written: %v", store.columns)
+	}
+	var preview sdk_struct.MsgStruct
+	if err := utils.JsonStringToStruct(raw, &preview); err != nil {
+		t.Fatalf("parse the preview of the conversation: %v", err)
+	}
+	return &preview
+}
+
+// TestAModifyNotificationIsStillAppliedWithoutEncryption pins that the
+// refusal cost a session without encryption nothing: the body of the stored
+// message is replaced, the rewrite is recorded, the preview follows and the
+// application is told.
+func TestAModifyNotificationIsStillAppliedWithoutEncryption(t *testing.T) {
+	stored := &model_struct.LocalChatLog{
+		ClientMsgID: "client-msg-1",
+		SendID:      "user-a",
+		RecvID:      "user-b",
+		SessionType: constant.SingleChatType,
+		ContentType: constant.Text,
+		Seq:         7,
+		Content:     `{"content":"the body this device stored"}`,
+	}
+	c, store, msgListener, conversationListener := newRewriteConversation(stored)
+	tips := &sdkws.ModifyMsgTips{
+		ConversationID: "si_user-a_user-b",
+		ClientMsgID:    "client-msg-1",
+		NewContent:     `{"content":"the body the server sent"}`,
+		Seq:            7,
+		ModifiedTime:   42,
+		UserID:         "user-a",
+		ModifiedCount:  1,
+	}
+	msg := &sdkws.MsgData{
+		ContentType: constant.ModifyMessageNotification,
+		Content:     []byte(utils.StructToJsonString(&sdk_struct.NotificationElem{Detail: utils.StructToJsonString(tips)})),
+	}
+
+	if err := c.doModifyMessage(context.Background(), msg); err != nil {
+		t.Fatalf("doModifyMessage: %v", err)
+	}
+
+	if len(store.updated) != 1 {
+		t.Fatalf("the store received %d rewrites, want 1", len(store.updated))
+	}
+	if store.updated[0].Content != tips.NewContent {
+		t.Fatalf("the stored body is %q, want %q", store.updated[0].Content, tips.NewContent)
+	}
+	var attached sdk_struct.AttachedInfoElem
+	if err := utils.JsonStringToStruct(store.updated[0].AttachedInfo, &attached); err != nil {
+		t.Fatalf("parse the attached info: %v", err)
+	}
+	if attached.LastModified == nil || attached.LastModified.UserID != "user-a" || attached.LastModified.ModifiedCount != 1 {
+		t.Fatalf("the rewrite was not recorded: %+v", attached.LastModified)
+	}
+	if len(msgListener.modified) != 1 {
+		t.Fatalf("the rewrite was announced %d times, want 1", len(msgListener.modified))
+	}
+	if len(conversationListener.changed) != 1 {
+		t.Fatalf("the change of the conversation was announced %d times, want 1", len(conversationListener.changed))
+	}
+	preview := previewOf(t, store)
+	if preview.TextElem == nil || preview.TextElem.Content != "the body the server sent" {
+		t.Fatalf("the preview of the conversation still shows %+v", preview.TextElem)
+	}
+}
+
+// TestAStreamNotificationIsStillAppliedWithoutEncryption pins the same for
+// the packets of a streaming message: without encryption the server
+// completes the message and this device merges what it sent.
+func TestAStreamNotificationIsStillAppliedWithoutEncryption(t *testing.T) {
+	stored := &model_struct.LocalChatLog{
+		ClientMsgID: "stream-1",
+		SendID:      "user-a",
+		RecvID:      "user-b",
+		SessionType: constant.SingleChatType,
+		ContentType: constant.Stream,
+		Seq:         7,
+		Content:     utils.StructToJsonString(&sdk_struct.StreamElem{Content: "hel", Packets: []string{"hel"}}),
+	}
+	c, store, msgListener, conversationListener := newRewriteConversation(stored)
+	tips := &sdkws.StreamMsgTips{
+		ConversationID: "si_user-a_user-b",
+		ClientMsgID:    "stream-1",
+		StartIndex:     1,
+		Packets:        []string{"lo"},
+		End:            true,
+	}
+	msg := &sdkws.MsgData{
+		ContentType: constant.StreamMsgNotification,
+		Content:     []byte(utils.StructToJsonString(&sdk_struct.NotificationElem{Detail: utils.StructToJsonString(tips)})),
+	}
+
+	if err := c.doStreamMsgNotification(context.Background(), msg); err != nil {
+		t.Fatalf("doStreamMsgNotification: %v", err)
+	}
+
+	if len(store.updated) != 1 {
+		t.Fatalf("the store received %d rewrites, want 1", len(store.updated))
+	}
+	var merged sdk_struct.StreamElem
+	if err := utils.JsonStringToStruct(store.updated[0].Content, &merged); err != nil {
+		t.Fatalf("parse the merged message: %v", err)
+	}
+	if len(merged.Packets) != 2 || merged.Packets[0] != "hel" || merged.Packets[1] != "lo" {
+		t.Fatalf("the merged packets are %v, want [hel lo]", merged.Packets)
+	}
+	if !merged.End {
+		t.Fatal("the merged message is not finished")
+	}
+	if len(msgListener.modified) != 1 {
+		t.Fatalf("the rewrite was announced %d times, want 1", len(msgListener.modified))
+	}
+	if len(conversationListener.changed) != 1 {
+		t.Fatalf("the change of the conversation was announced %d times, want 1", len(conversationListener.changed))
+	}
+	preview := previewOf(t, store)
+	if preview.StreamElem == nil || len(preview.StreamElem.Packets) != 2 || !preview.StreamElem.End {
+		t.Fatalf("the preview of the conversation still shows %+v", preview.StreamElem)
 	}
 }

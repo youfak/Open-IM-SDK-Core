@@ -16,6 +16,10 @@
 // such as the name of a sound, is not detectable here. The same holds for the
 // fields of the wire message the server needs in order to route it, such as
 // the content type and the message id.
+//
+// HasText reads the four fields it knows and nothing else, so a field a newer
+// build added is not reported by it. Sanitized drops such a field, which is
+// why it never reaches the wire.
 package e2eepush
 
 import "github.com/openimsdk/protocol/sdkws"
