@@ -39,6 +39,15 @@ const (
 	mlsMemberListMaxLen     = 8 * 1024 * 1024
 )
 
+// mlsGroupListInitialCap is the first buffer size offered when the group list
+// of a device is read, and mlsGroupListMaxLen bounds the largest list this
+// binding accepts. Reading is a pure read, so a sizing call followed by one
+// retry is safe here.
+const (
+	mlsGroupListInitialCap = 512
+	mlsGroupListMaxLen     = 8 * 1024 * 1024
+)
+
 // mlsStateInitialCap is the first buffer size offered when the device state is
 // exported. mlsStateMaxLen is the largest snapshot the crypto core accepts
 // (64 MiB). Exporting is a pure read, so a sizing call followed by one retry
@@ -547,22 +556,21 @@ func (d *nativeMLSDevice) MemberIdentities(groupID []byte) ([][]byte, error) {
 	return nil, errf("%s: %w: the member list buffer could not be sized in two calls", op, ErrNotReady)
 }
 
-// decodeMLSMemberIdentities parses the member list the crypto core writes: a
-// big-endian uint32 count, then for every identity a big-endian uint32 length
-// and that many bytes.
+// decodeMLSEntryList parses a list the crypto core writes: a big-endian uint32
+// count, then for every entry a big-endian uint32 length and that many bytes.
 //
 // A list that does not parse exactly is refused: a caller must never act on a
-// membership view it could not read completely.
-func decodeMLSMemberIdentities(op string, encoded []byte) ([][]byte, error) {
+// view it could not read completely.
+func decodeMLSEntryList(op, what string, encoded []byte) ([][]byte, error) {
 	if len(encoded) < 4 {
-		return nil, errf("%s: %w: the member list carries no count", op, ErrNotReady)
+		return nil, errf("%s: %w: %s carries no count", op, ErrNotReady, what)
 	}
 	count := binary.BigEndian.Uint32(encoded[:4])
 	rest := encoded[4:]
 	if uint64(count) > uint64(len(rest)/4) {
-		return nil, errf("%s: %w: the member list claims %d entries", op, ErrNotReady, count)
+		return nil, errf("%s: %w: %s claims %d entries", op, ErrNotReady, what, count)
 	}
-	identities := make([][]byte, 0, count)
+	entries := make([][]byte, 0, count)
 	for i := uint32(0); i < count; i++ {
 		if len(rest) < 4 {
 			return nil, errf("%s: %w: entry %d carries no length", op, ErrNotReady, i)
@@ -573,14 +581,56 @@ func decodeMLSMemberIdentities(op string, encoded []byte) ([][]byte, error) {
 			return nil, errf("%s: %w: entry %d claims %d bytes and has %d",
 				op, ErrNotReady, i, length, len(rest))
 		}
-		identities = append(identities, append([]byte(nil), rest[:length]...))
+		entries = append(entries, append([]byte(nil), rest[:length]...))
 		rest = rest[length:]
 	}
 	if len(rest) != 0 {
-		return nil, errf("%s: %w: the member list carries %d trailing bytes",
-			op, ErrNotReady, len(rest))
+		return nil, errf("%s: %w: %s carries %d trailing bytes",
+			op, ErrNotReady, what, len(rest))
 	}
-	return identities, nil
+	return entries, nil
+}
+
+// decodeMLSMemberIdentities parses the member list the crypto core writes.
+func decodeMLSMemberIdentities(op string, encoded []byte) ([][]byte, error) {
+	return decodeMLSEntryList(op, "the member list", encoded)
+}
+
+// GroupIDs implements MLSDevice.
+//
+// The list is a pure read, so a call that reports a too small buffer is
+// retried once with the capacity the crypto core reports.
+func (d *nativeMLSDevice) GroupIDs() ([][]byte, error) {
+	const op = "native mls group ids"
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return nil, errMLSHandle(op)
+	}
+	out := make([]byte, mlsGroupListInitialCap)
+	for attempt := 0; attempt < 2; attempt++ {
+		var outLen C.size_t
+		code := int32(C.e2ee_core_mls_group_ids(
+			d.handle,
+			(*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)), &outLen))
+		if code == ffiBufferTooSmall {
+			required := int(outLen)
+			if required <= 0 || required > mlsGroupListMaxLen {
+				return nil, errf("%s: %w: the library reported %d bytes", op, ErrNotReady, required)
+			}
+			out = make([]byte, required)
+			continue
+		}
+		if err := mlsFFIError(op, code); err != nil {
+			return nil, err
+		}
+		if int(outLen) > len(out) {
+			return nil, errf("%s: %w: library reported %d bytes for a %d byte buffer",
+				op, ErrNotReady, int(outLen), len(out))
+		}
+		return decodeMLSEntryList(op, "the group list", out[:int(outLen)])
+	}
+	return nil, errf("%s: %w: the group list buffer could not be sized in two calls", op, ErrNotReady)
 }
 
 // ExportState implements MLSDevice.

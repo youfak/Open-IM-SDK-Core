@@ -216,6 +216,20 @@ int32_t e2ee_core_mls_member_identities(
     uint8_t* out, size_t out_cap, size_t* out_len);
 
 /*
+ * Ids of the groups the device currently holds state for, encoded as a
+ * big-endian uint32 count followed by, for every group id, a big-endian
+ * uint32 length and that many bytes. The ids are sorted, and a device that
+ * holds no group reports a count of zero.
+ *
+ * Reading is a pure read: a call that returns E2EE_ERR_BUFFER_TOO_SMALL
+ * reports the required length in *out_len, consumed nothing and may be
+ * retried. The bytes carry no key material.
+ */
+int32_t e2ee_core_mls_group_ids(
+    uint64_t handle,
+    uint8_t* out, size_t out_cap, size_t* out_len);
+
+/*
  * Signal 1:1 sessions (native only; not exported by the wasm32 module).
  *
  * A device lives behind a positive integer handle that is never reused. No

@@ -84,6 +84,10 @@ type MLSStateDevice interface {
 	// currently in the group, sorted. It is a pure read and exposes no key
 	// material.
 	MemberIdentities(groupID []byte) ([][]byte, error)
+	// GroupIDs returns the ids of the groups this device currently holds state
+	// for, sorted. A device that holds no group returns an empty list. It is a
+	// pure read and exposes no key material.
+	GroupIDs() ([][]byte, error)
 	// ExportState returns the opaque device snapshot.
 	ExportState() ([]byte, error)
 	// Close releases the device. It is idempotent.
@@ -369,6 +373,23 @@ func (d *mlsStateDevice) MemberIdentities(groupID []byte) ([][]byte, error) {
 		return nil, err
 	}
 	return identities, nil
+}
+
+// GroupIDs implements MLSStateDevice.
+//
+// It is a pure read: nothing is persisted, and a failure leaves the device
+// usable.
+func (d *mlsStateDevice) GroupIDs() ([][]byte, error) {
+	var ids [][]byte
+	err := d.read(func() error {
+		var innerErr error
+		ids, innerErr = d.device.GroupIDs()
+		return innerErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // ExportState implements MLSStateDevice.

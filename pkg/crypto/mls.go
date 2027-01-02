@@ -131,6 +131,10 @@ type MLSDevice interface {
 	// currently in the group, sorted. It is a pure read and exposes no key
 	// material.
 	MemberIdentities(groupID []byte) ([][]byte, error)
+	// GroupIDs returns the ids of the groups this device currently holds state
+	// for, sorted. A device that holds no group returns an empty list. It is a
+	// pure read and exposes no key material.
+	GroupIDs() ([][]byte, error)
 	// ExportState returns the opaque device snapshot. It contains the MLS
 	// signature private key and every group secret; the caller must place it
 	// in protected storage and never log it.

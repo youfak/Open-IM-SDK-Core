@@ -703,6 +703,34 @@ func (e *Engine) Members(ctx context.Context, conversationID string) ([]Member, 
 	return membersOf(e.device.MemberIdentities(groupID))
 }
 
+// Groups returns the conversations whose group this device currently holds
+// state for, sorted.
+//
+// It is a pure read of the group state this device already holds: it exposes
+// no key material and it persists nothing. A device that holds no group
+// returns an empty list.
+//
+// Every group id must be one this package derived. A group whose conversation
+// cannot be named is refused instead of being left out: a caller that cannot
+// name a group it holds could neither reconcile it nor deliver a change of it.
+func (e *Engine) Groups(_ context.Context) ([]string, error) {
+	ids, err := e.device.GroupIDs()
+	if err != nil {
+		return nil, fmt.Errorf("e2eemls: %w: the groups of this device cannot be read (%v)",
+			ErrDeviceNotReady, err)
+	}
+	conversations := make([]string, 0, len(ids))
+	for _, id := range ids {
+		conversation, err := ConversationIDOf(id)
+		if err != nil {
+			return nil, fmt.Errorf("e2eemls: %w: a group of this device was not derived by this package", err)
+		}
+		conversations = append(conversations, conversation)
+	}
+	sort.Strings(conversations)
+	return conversations, nil
+}
+
 // ReconcilePlan is what must change in the group of a conversation so that it
 // holds exactly the eligible devices of the given accounts.
 type ReconcilePlan struct {
