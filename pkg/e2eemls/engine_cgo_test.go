@@ -5,6 +5,8 @@ package e2eemls
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/crypto"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/deviceapi"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/devicesig"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/identity"
 	pbdevice "github.com/openimsdk/protocol/device"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 )
@@ -61,14 +65,36 @@ type fakeDirectory struct {
 	packages map[string][]*pbdevice.KeyPackage
 	uploads  []deviceapi.KeyPackageUpload
 	nowMs    int64
+
+	// The signed revocation evidence of the accounts this directory publishes.
+	notices   map[string][]*pbdevice.DeviceRevocationNotice
+	revokeErr error
+	verifier  *deviceapi.Client
 }
 
 func newFakeDirectory() *fakeDirectory {
-	return &fakeDirectory{
+	d := &fakeDirectory{
 		entries:  make(map[string]map[string]*pbdevice.PublicKeyDirectoryEntry),
 		packages: make(map[string][]*pbdevice.KeyPackage),
+		notices:  make(map[string][]*pbdevice.DeviceRevocationNotice),
 		nowMs:    1_700_000_000_000,
 	}
+	// The evidence of a test is verified by the production verifier, so a
+	// test can never accept evidence the product would refuse.
+	signer, err := newTestSigner()
+	if err != nil {
+		panic("e2eemls test: " + err.Error())
+	}
+	client, err := deviceapi.New(signer, deviceapi.Config{
+		TenantID: testTenant,
+		UserID:   "verifier",
+		Verify:   testVerifyEd25519,
+	})
+	if err != nil {
+		panic("e2eemls test: " + err.Error())
+	}
+	d.verifier = client
+	return d
 }
 
 func (d *fakeDirectory) publish(userID, deviceID string, mlsSignaturePublicKey []byte) {
@@ -160,6 +186,190 @@ func (d *fakeDirectory) uploaded() []deviceapi.KeyPackageUpload {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]deviceapi.KeyPackageUpload(nil), d.uploads...)
+}
+
+// testTenant is the tenant every signature of these tests is bound to.
+const testTenant = "tenant-1"
+
+// testSigner is the device signing capability of a directory entry the tests
+// publish, so that revocation evidence can be signed and verified.
+type testSigner struct {
+	deviceID   identity.DeviceID
+	keyVersion uint32
+	pub        ed25519.PublicKey
+	priv       ed25519.PrivateKey
+}
+
+func (s *testSigner) DeviceID() identity.DeviceID { return s.deviceID }
+func (s *testSigner) KeyVersion() uint32          { return s.keyVersion }
+func (s *testSigner) PublicKey() []byte           { return append([]byte(nil), s.pub...) }
+func (s *testSigner) Sign(message []byte) ([]byte, error) {
+	return ed25519.Sign(s.priv, message), nil
+}
+
+func newTestSigner() (*testSigner, error) {
+	deviceID, err := identity.NewDeviceID()
+	if err != nil {
+		return nil, err
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &testSigner{deviceID: deviceID, keyVersion: 1, pub: pub, priv: priv}, nil
+}
+
+// testVerifyEd25519 checks one signature with the standard library, so that
+// these tests do not depend on the crypto core of the build.
+func testVerifyEd25519(publicKey, message, signature []byte) error {
+	if len(publicKey) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
+		return errors.New("e2eemls test: wrong key or signature length")
+	}
+	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
+		return errors.New("e2eemls test: the signature does not verify")
+	}
+	return nil
+}
+
+// publishSigningDevice publishes one more device of an account, with a real
+// device signing key, and returns the signer of that device. An empty
+// deviceID publishes the device under the identifier of the signer.
+func (d *fakeDirectory) publishSigningDevice(t *testing.T, userID, deviceID string) *testSigner {
+	t.Helper()
+	signer, err := newTestSigner()
+	if err != nil {
+		t.Fatalf("newTestSigner: %v", err)
+	}
+	if deviceID == "" {
+		deviceID = signer.deviceID.String()
+	} else {
+		signer.deviceID = identity.DeviceID(deviceID)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.entries[userID] == nil {
+		d.entries[userID] = make(map[string]*pbdevice.PublicKeyDirectoryEntry)
+	}
+	d.entries[userID][deviceID] = &pbdevice.PublicKeyDirectoryEntry{
+		UserID:                userID,
+		DeviceID:              deviceID,
+		IdentityPublicKey:     []byte("signal-identity-" + deviceID),
+		SigningPublicKey:      append([]byte(nil), signer.pub...),
+		MlsSignaturePublicKey: []byte("mls-signature-" + deviceID),
+		KeyVersion:            int64(signer.keyVersion),
+		ExpiresAt:             d.nowMs + 3_600_000,
+		DirectoryVersion:      1,
+		Sequence:              1,
+	}
+	return signer
+}
+
+// signedRevocation builds the evidence of one revocation, signed by revoker,
+// exactly as the server records it.
+func signedRevocation(t *testing.T, userID, deviceID string, revoker *testSigner) *pbdevice.DeviceRevocationNotice {
+	t.Helper()
+	return signedRevocationBy(t, userID, deviceID, revoker, revoker.priv)
+}
+
+// signedRevocationBy builds the evidence of one revocation whose signature is
+// produced by key, which is not necessarily the key of revoker.
+func signedRevocationBy(t *testing.T, userID, deviceID string, revoker *testSigner, key ed25519.PrivateKey) *pbdevice.DeviceRevocationNotice {
+	t.Helper()
+	const issuedAt = int64(1_700_000_000_000)
+	operationID := "op-revoke-" + deviceID
+	expected := int64(1)
+	input, err := devicesig.RevokeSigningInput(devicesig.Header{
+		TenantID:    testTenant,
+		UserID:      userID,
+		OperationID: operationID,
+		IssuedAt:    issuedAt,
+		ExpiresAt:   issuedAt + 60000,
+	}, revoker.DeviceID().String(), deviceID, expected, true, false, "lost")
+	if err != nil {
+		t.Fatalf("RevokeSigningInput: %v", err)
+	}
+	return &pbdevice.DeviceRevocationNotice{
+		UserID:                   userID,
+		DeviceID:                 deviceID,
+		RevokedAt:                issuedAt,
+		Reason:                   "lost",
+		TrustVersion:             2,
+		RevokesTrust:             true,
+		DirectoryVersion:         2,
+		RevokedByDeviceID:        revoker.DeviceID().String(),
+		RevocationSignature:      ed25519.Sign(key, input),
+		SignatureAlgorithm:       pbdevice.SignatureAlgorithm_SIGNATURE_ALGORITHM_ED25519,
+		SignatureInputVersion:    devicesig.SignatureInputVersion,
+		TenantID:                 testTenant,
+		OperationID:              operationID,
+		IssuedAt:                 issuedAt,
+		ExpiresAt:                issuedAt + 60000,
+		ExpectedDirectoryVersion: expected,
+		AuthorizingKeyVersion:    int64(revoker.keyVersion),
+		RevokedDeviceID:          deviceID,
+	}
+}
+
+// appendNotice records one notice as the evidence of an account.
+func (d *fakeDirectory) appendNotice(userID string, notice *pbdevice.DeviceRevocationNotice) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.notices[userID] = append(d.notices[userID], notice)
+}
+
+// setRevocationError makes every evidence read fail.
+func (d *fakeDirectory) setRevocationError(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.revokeErr = err
+}
+
+// ListRevocations serves the recorded evidence of one account.
+func (d *fakeDirectory) ListRevocations(_ context.Context, targetUserID string, sinceDirectoryVersion int64, limit int32) (*pbdevice.ListDeviceRevocationsResp, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.revokeErr != nil {
+		return nil, d.revokeErr
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	var page []*pbdevice.DeviceRevocationNotice
+	var highest int64
+	for _, notice := range d.notices[targetUserID] {
+		if notice.DirectoryVersion <= sinceDirectoryVersion {
+			continue
+		}
+		if int32(len(page)) >= limit {
+			break
+		}
+		page = append(page, notice)
+		if notice.DirectoryVersion > highest {
+			highest = notice.DirectoryVersion
+		}
+	}
+	hasMore := false
+	for _, notice := range d.notices[targetUserID] {
+		if notice.DirectoryVersion > sinceDirectoryVersion && notice.DirectoryVersion > highest {
+			hasMore = true
+			break
+		}
+	}
+	version := highest
+	if version == 0 {
+		version = 1
+	}
+	return &pbdevice.ListDeviceRevocationsResp{
+		Notices:          page,
+		DirectoryVersion: version,
+		HasMore:          hasMore,
+		Checkpoint:       &pbdevice.DirectoryCheckpoint{DirectoryVersion: version, Sequence: 1},
+	}, nil
+}
+
+// VerifyRevocationNotice verifies one notice with the production verifier.
+func (d *fakeDirectory) VerifyRevocationNotice(notice *pbdevice.DeviceRevocationNotice, revokerSigningPublicKey []byte) error {
+	return d.verifier.VerifyRevocationNotice(notice, revokerSigningPublicKey)
 }
 
 // testEngine is one device with its engine and the directory entry it

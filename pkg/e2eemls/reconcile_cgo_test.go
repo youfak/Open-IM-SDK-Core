@@ -27,6 +27,14 @@ func (failingDirectory) UploadKeyPackages(context.Context, []deviceapi.KeyPackag
 	return nil, errors.New("test: the directory cannot be read")
 }
 
+func (failingDirectory) ListRevocations(context.Context, string, int64, int32) (*pbdevice.ListDeviceRevocationsResp, error) {
+	return nil, errors.New("test: the directory cannot be read")
+}
+
+func (failingDirectory) VerifyRevocationNotice(*pbdevice.DeviceRevocationNotice, []byte) error {
+	return errors.New("test: the directory cannot be read")
+}
+
 // lapseEntry makes one directory entry expire before the clock of the
 // directory.
 func lapseEntry(dir *fakeDirectory, userID, deviceID string) {

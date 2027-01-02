@@ -99,6 +99,14 @@ var (
 	// ErrInvalidRequest means a caller supplied a request this package
 	// refuses.
 	ErrInvalidRequest = errors.New("e2eemls: the request is not valid")
+	// ErrRemovalNotAuthorized means a control message removes a device whose
+	// account never revoked it, so the removal is refused before the group is
+	// touched.
+	ErrRemovalNotAuthorized = errors.New("e2eemls: the control message removes a device that may not be removed")
+	// ErrAdditionNotEligible means a control message adds a device its own
+	// account does not publish, so the addition is refused before the group is
+	// touched.
+	ErrAdditionNotEligible = errors.New("e2eemls: the control message adds a device that may not take part")
 )
 
 // errDirectoryChanged marks a read whose pages did not describe one directory
@@ -113,6 +121,12 @@ type Directory interface {
 	VerifiedDirectoryEntries(ctx context.Context, targetUserID string, sinceSequence int64, limit int32) (*pbdevice.GetDirectoryEntriesResp, error)
 	FetchVerifiedKeyPackage(ctx context.Context, req deviceapi.KeyPackageFetch, targetSigningPublicKey []byte) (*pbdevice.FetchKeyPackageResp, error)
 	UploadKeyPackages(ctx context.Context, packages []deviceapi.KeyPackageUpload) (*pbdevice.UploadKeyPackagesResp, error)
+	// ListRevocations returns the signed revocation evidence of an account. A
+	// notice is only a trigger signal: it proves nothing until it is verified.
+	ListRevocations(ctx context.Context, targetUserID string, sinceDirectoryVersion int64, limit int32) (*pbdevice.ListDeviceRevocationsResp, error)
+	// VerifyRevocationNotice verifies one notice against the signing key of
+	// the device that signed it.
+	VerifyRevocationNotice(notice *pbdevice.DeviceRevocationNotice, revokerSigningPublicKey []byte) error
 }
 
 // Config configures an Engine.
@@ -431,6 +445,10 @@ func (e *Engine) AddMember(ctx context.Context, conversationID, targetUserID, ta
 
 // RemoveMember removes one device from the group of a conversation and
 // returns the Commit every remaining member must process.
+//
+// The device may be removed only when its own account revoked it and this
+// device verified the evidence: a member may not remove a device of another
+// account, and a device that merely left the directory is not evidence.
 func (e *Engine) RemoveMember(ctx context.Context, conversationID, targetUserID, targetDeviceID string) ([]byte, error) {
 	groupID, err := GroupID(conversationID)
 	if err != nil {
@@ -439,6 +457,9 @@ func (e *Engine) RemoveMember(ctx context.Context, conversationID, targetUserID,
 	identity, err := DeviceIdentity(targetUserID, targetDeviceID)
 	if err != nil {
 		return nil, err
+	}
+	if err := e.revocationCovers(ctx, targetUserID, targetDeviceID); err != nil {
+		return nil, fmt.Errorf("e2eemls: device %q of %q may not be removed: %w", targetDeviceID, targetUserID, err)
 	}
 	return e.device.RemoveMember(ctx, groupID, identity)
 }
@@ -641,20 +662,7 @@ func (e *Engine) Members(ctx context.Context, conversationID string) ([]Member, 
 	if err != nil {
 		return nil, err
 	}
-	identities, err := e.device.MemberIdentities(groupID)
-	if err != nil {
-		return nil, err
-	}
-	members := make([]Member, 0, len(identities))
-	for _, identity := range identities {
-		userID, deviceID, err := ParseDeviceIdentity(identity)
-		if err != nil {
-			return nil, fmt.Errorf("e2eemls: %w: a member credential was not derived by this package", err)
-		}
-		members = append(members, Member{UserID: userID, DeviceID: deviceID})
-	}
-	sortMembers(members)
-	return members, nil
+	return membersOf(e.device.MemberIdentities(groupID))
 }
 
 // ReconcilePlan is what must change in the group of a conversation so that it

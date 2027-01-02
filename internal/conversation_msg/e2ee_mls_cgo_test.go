@@ -66,6 +66,20 @@ func (d *mlsWiringDirectory) UploadKeyPackages(_ context.Context, packages []dev
 	return &pbdevice.UploadKeyPackagesResp{Accepted: int32(len(packages))}, nil
 }
 
+// This directory serves no revocation evidence: a control message that
+// removes a device is refused here, exactly as it is when the evidence of an
+// account cannot be read.
+func (d *mlsWiringDirectory) ListRevocations(_ context.Context, _ string, _ int64, _ int32) (*pbdevice.ListDeviceRevocationsResp, error) {
+	return &pbdevice.ListDeviceRevocationsResp{
+		DirectoryVersion: 1,
+		Checkpoint:       &pbdevice.DirectoryCheckpoint{DirectoryVersion: 1},
+	}, nil
+}
+
+func (d *mlsWiringDirectory) VerifyRevocationNotice(*pbdevice.DeviceRevocationNotice, []byte) error {
+	return fmt.Errorf("test: this directory serves no revocation evidence")
+}
+
 // assign places every uploaded package under the device that uploaded it.
 func (d *mlsWiringDirectory) assign(userID, deviceID string) {
 	d.mu.Lock()

@@ -88,6 +88,9 @@ func TestEngineMembersFollowARemovedDevice(t *testing.T) {
 	bob.publishKeyPackages(t, 1)
 	addMember(t, alice, bob)
 
+	// The account of the device revoked it: a member may not remove a device
+	// of another account.
+	revokeDevice(t, dir, "bob", "device-b")
 	if _, err := alice.engine.RemoveMember(ctx, testConversation, "bob", "device-b"); err != nil {
 		t.Fatalf("RemoveMember: %v", err)
 	}

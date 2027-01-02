@@ -31,6 +31,9 @@ import (
 //     refused before the group is touched.
 //   - A Commit applies to the group this device already holds. A device that
 //     holds no group state refuses it.
+//   - A Commit may only remove a device its own account revoked, and may only
+//     add a device its own account publishes. Both are established on a copy
+//     of the group before the group this device serves is touched.
 //   - A Welcome joins the device that holds no state for the group. A device
 //     that already holds the group is not addressed by it.
 //
@@ -148,6 +151,16 @@ func (e *Engine) ApplyControl(ctx context.Context, env *pbe2ee.EncryptedEnvelope
 		if _, err := e.device.Epoch(groupID); err != nil {
 			return out, fmt.Errorf("e2eemls: %w: this device holds no group to apply a commit to (%v)",
 				ErrEnvelopeRejected, err)
+		}
+		// What the commit would change is read before it is applied: a
+		// membership change this device may not accept must never reach the
+		// group it serves.
+		before, after, err := e.inspectCommit(groupID, mls.Message)
+		if err != nil {
+			return out, err
+		}
+		if err := e.authorizeControl(ctx, before, after); err != nil {
+			return out, err
 		}
 		epoch, err := e.ProcessCommit(ctx, env.ConversationID, mls.Message)
 		if err != nil {
