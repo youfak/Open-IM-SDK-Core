@@ -303,6 +303,10 @@ func (u *UserContext) onLongConnConnected() {
 	// A revocation may have happened while this device was away, so the
 	// account is asked again whether it still publishes this device.
 	go u.checkOwnDeviceEligibilitySafely(u.Context())
+	// Deletions recorded while this device was away are pulled and applied in
+	// the background; an error stops that conversation and is reported as a
+	// typed security event, never as "nothing was deleted".
+	go u.syncTombstonesSafely(u.Context())
 }
 
 // ensureMLSKeyPackagesForUpkeep is what one run of the upkeep asks of this

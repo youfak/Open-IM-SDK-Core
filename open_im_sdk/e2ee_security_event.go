@@ -41,6 +41,9 @@ type SecurityEvent struct {
 	Added   []string `json:"added,omitempty"`
 	Removed []string `json:"removed,omitempty"`
 	Rotated []string `json:"rotated,omitempty"`
+	// ConversationID names the conversation a deletion event is about. It is
+	// empty for an event that is not about one conversation.
+	ConversationID string `json:"conversationID,omitempty"`
 	// Reason says why an observation could not be carried out.
 	Reason string `json:"reason,omitempty"`
 }
