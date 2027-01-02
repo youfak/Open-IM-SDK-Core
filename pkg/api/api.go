@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/openimsdk/protocol/attachment"
 	"github.com/openimsdk/protocol/auth"
 	"github.com/openimsdk/protocol/conversation"
 	"github.com/openimsdk/protocol/group"
@@ -111,4 +112,17 @@ var (
 	ObjectAuthSign                = newApi[third.AuthSignReq, third.AuthSignResp]("/object/auth_sign")
 	ObjectCompleteMultipartUpload = newApi[third.CompleteMultipartUploadReq, third.CompleteMultipartUploadResp]("/object/complete_multipart_upload")
 	ObjectAccessURL               = newApi[third.AccessURLReq, third.AccessURLResp]("/object/access_url")
+)
+
+// The encrypted attachment service. These routes are the only way an object
+// is uploaded or downloaded: the legacy object routes carry a name, a content
+// type and a plaintext hash, and an end-to-end encrypted conversation must
+// never travel through them.
+var (
+	AttachmentInitiateE2EEUpload   = newApi[attachment.InitiateE2EEUploadReq, attachment.InitiateE2EEUploadResp]("/attachment/initiate_e2ee_upload")
+	AttachmentSignE2EEUploadParts  = newApi[attachment.SignE2EEUploadPartsReq, attachment.SignE2EEUploadPartsResp]("/attachment/sign_e2ee_upload_parts")
+	AttachmentCompleteE2EEUpload   = newApi[attachment.CompleteE2EEUploadReq, attachment.CompleteE2EEUploadResp]("/attachment/complete_e2ee_upload")
+	AttachmentAbortE2EEUpload      = newApi[attachment.AbortE2EEUploadReq, attachment.AbortE2EEUploadResp]("/attachment/abort_e2ee_upload")
+	AttachmentGetE2EEAttachmentURL = newApi[attachment.GetE2EEAttachmentURLReq, attachment.GetE2EEAttachmentURLResp]("/attachment/get_e2ee_attachment_url")
+	AttachmentListLifecycleEvents  = newApi[attachment.ListAttachmentLifecycleEventsReq, attachment.ListAttachmentLifecycleEventsResp]("/attachment/list_lifecycle_events")
 )
