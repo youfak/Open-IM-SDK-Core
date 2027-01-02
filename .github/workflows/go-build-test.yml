@@ -68,22 +68,29 @@ jobs:
       SERVER_DIR: open-im-server
       PROTOCOL_DIR: protocol
       CRYPTO_CORE_DIR: e2ee-crypto-core
-      E2EE_LIVE_WORKDIR: ${{ runner.temp }}/e2ee-live
-      E2EE_LIVE_CLIENT_BIN: ${{ runner.temp }}/e2ee-live/bin/e2eelive.test
       E2EE_LIVE_API: http://127.0.0.1:10002
       E2EE_LIVE_WS: ws://127.0.0.1:10001
       E2EE_LIVE_TENANT: openim-e2ee-live
       E2EE_LIVE_SUITE: signal/pqxdh-triple-ratchet/v1
       OPENIM_SHARE_SECRET: "123456"
-      OPENIM_LOG_DIR: ${{ runner.temp }}/openim-logs
-      E2EE_LIVE_KEY_DIR: ${{ runner.temp }}/e2ee-live-key
-      E2EE_LIVE_STORE_KEY_FILE: ${{ runner.temp }}/e2ee-live-key/store.key
     strategy:
       matrix:
         os: [ubuntu-latest]
         go_version: ["1.26.x"]
 
     steps:
+      - name: Prepare the run environment
+        # The runner context does not exist in a job level env, so the paths of
+        # this run are exported here from the shell instead.
+        run: |
+          set -euo pipefail
+          {
+            echo "E2EE_LIVE_WORKDIR=$RUNNER_TEMP/e2ee-live"
+            echo "E2EE_LIVE_CLIENT_BIN=$RUNNER_TEMP/e2ee-live/bin/e2eelive.test"
+            echo "OPENIM_LOG_DIR=$RUNNER_TEMP/openim-logs"
+            echo "E2EE_LIVE_KEY_DIR=$RUNNER_TEMP/e2ee-live-key"
+            echo "E2EE_LIVE_STORE_KEY_FILE=$RUNNER_TEMP/e2ee-live-key/store.key"
+          } >> "$GITHUB_ENV"
       - name: Checkout SDK repository
         uses: actions/checkout@v4
 
