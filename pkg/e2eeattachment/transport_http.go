@@ -41,6 +41,10 @@ func (HTTPTransport) AbortE2EEUpload(ctx context.Context, req *pbattachment.Abor
 	return api.AttachmentAbortE2EEUpload.Invoke(ctx, req)
 }
 
+func (HTTPTransport) GetE2EEAttachmentURL(ctx context.Context, req *pbattachment.GetE2EEAttachmentURLReq) (*pbattachment.GetE2EEAttachmentURLResp, error) {
+	return api.AttachmentGetE2EEAttachmentURL.Invoke(ctx, req)
+}
+
 // HTTPPartTransfer uploads one sealed part to the destination the server
 // signed.
 //
