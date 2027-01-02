@@ -60,9 +60,10 @@ func (c *PeerDirectoryChange) Changed() bool {
 //
 // The read follows the rules of every other directory read of this package: it
 // is one view, every page is bound to its checkpoint, and a directory that
-// cannot be read is an error rather than "no device". A read that fails, and a
-// directory that contradicts itself, leave the recorded view untouched, so a
-// later observation still compares against the last view that was complete.
+// cannot be read is an error rather than "no device". A read that fails, an
+// entry that names no device or publishes no identity key, and a directory
+// that contradicts itself all leave the recorded view untouched, so a later
+// observation still compares against the last view that was complete.
 //
 // The first observation of an account is a baseline: it records what was seen
 // and reports no change, because otherwise every device would warn about every
@@ -90,6 +91,14 @@ func (e *Engine) ObservePeerDirectory(ctx context.Context, peerUserID string) (*
 		deviceID := entry.GetDeviceID()
 		if deviceID == "" {
 			return nil, fmt.Errorf("e2eesignal: %w: the directory returned an entry without a device", ErrDeviceNotReady)
+		}
+		// An entry that publishes no identity key is refused rather than
+		// recorded under an empty fingerprint: the next real identity of that
+		// device would then look like a substitution, so a directory that
+		// answers with no identity would manufacture exactly the warning this
+		// package exists to report.
+		if len(entry.GetIdentityPublicKey()) == 0 {
+			return nil, fmt.Errorf("e2eesignal: %w: the directory returned an entry without an identity key", ErrDeviceNotReady)
 		}
 		identity := hex.EncodeToString(entry.GetIdentityPublicKey())
 		if previous, seen := current[deviceID]; seen && previous != identity {
