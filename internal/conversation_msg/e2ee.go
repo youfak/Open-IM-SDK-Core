@@ -135,6 +135,19 @@ func (c *Conversation) sealOutbound(ctx context.Context, ws *sdkws.MsgData, conv
 	// travel inside the encrypted body. They never reach the wire message.
 	plaintext := ws.Content
 	attachments, hasAttachments := c.outboundAttachments.peek(ws.ClientMsgID)
+	// The server-visible references of the message are built from the same
+	// descriptions that travel inside the body, so the two can never disagree.
+	descriptors, err := outboundDescriptors(attachments)
+	if err != nil {
+		return fmt.Errorf("%w: message %q carries an attachment this build cannot reference: %w",
+			ErrE2EERejected, ws.ClientMsgID, err)
+	}
+	if !hasAttachments && len(ws.GetAttachments()) > 0 {
+		// A reference without a description would bind an object whose key
+		// no recipient could ever receive.
+		return fmt.Errorf("%w: message %q carries attachment references this device cannot describe",
+			ErrE2EERejected, ws.ClientMsgID)
+	}
 	if hasAttachments {
 		body, err := e2eebody.Encode(ws.Content, attachments)
 		if err != nil {
@@ -175,6 +188,7 @@ func (c *Conversation) sealOutbound(ctx context.Context, ws *sdkws.MsgData, conv
 			return fmt.Errorf("conversation_msg: the envelope was not bound: %w", err)
 		}
 		if hasAttachments {
+			ws.Attachments = descriptors
 			c.outboundAttachments.drop(ws.ClientMsgID)
 		}
 		return nil
@@ -206,6 +220,7 @@ func (c *Conversation) sealOutbound(ctx context.Context, ws *sdkws.MsgData, conv
 		return fmt.Errorf("conversation_msg: the envelope was not bound: %w", err)
 	}
 	if hasAttachments {
+		ws.Attachments = descriptors
 		c.outboundAttachments.drop(ws.ClientMsgID)
 	}
 	return nil
@@ -286,6 +301,11 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 			return inbound{Skip: true, Err: fmt.Errorf("%w: message %q carries a body this build cannot read: %w",
 				ErrE2EERejected, v.ClientMsgID, err)}
 		}
+		// The server-visible references must describe exactly the attachments
+		// of the authenticated body, in the same order.
+		if err := verifyDescriptors(v.GetAttachments(), attachments); err != nil {
+			return inbound{Skip: true, Err: fmt.Errorf("%w: message %q: %w", ErrE2EERejected, v.ClientMsgID, err)}
+		}
 		// The secrets are kept before the message is delivered: a message
 		// whose attachment this device can never open again is refused.
 		if err := c.persistAttachmentSecrets(ctx, conversationID, v.ClientMsgID, attachments); err != nil {
@@ -320,6 +340,11 @@ func (c *Conversation) openInbound(ctx context.Context, conversationID string, v
 	if err != nil {
 		return inbound{Skip: true, Err: fmt.Errorf("%w: message %q carries a body this build cannot read: %w",
 			ErrE2EERejected, v.ClientMsgID, err)}
+	}
+	// The server-visible references must describe exactly the attachments of
+	// the authenticated body, in the same order.
+	if err := verifyDescriptors(v.GetAttachments(), attachments); err != nil {
+		return inbound{Skip: true, Err: fmt.Errorf("%w: message %q: %w", ErrE2EERejected, v.ClientMsgID, err)}
 	}
 	// The secrets are kept before the message is delivered: a message whose
 	// attachment this device can never open again is refused.

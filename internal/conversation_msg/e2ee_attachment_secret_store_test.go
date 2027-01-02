@@ -13,6 +13,7 @@ import (
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eebody"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eesignal"
+	pbattachment "github.com/openimsdk/protocol/attachment"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 )
 
@@ -206,6 +207,7 @@ func TestOpenInboundKeepsTheAttachmentSecretsOfTheMessage(t *testing.T) {
 	store := newMemoryAttachmentSecretStore()
 	c.SetAttachmentSecretStore(store)
 	v := inboundMessage()
+	v.Attachments = []*pbattachment.AttachmentDescriptor{bodyTestDescriptor()}
 
 	got := c.openInbound(context.Background(), "si_user-a_user-b", v)
 	if got.Err != nil || got.Skip {
@@ -229,6 +231,7 @@ func TestOpenInboundKeepsTheAttachmentSecretsOfTheMessage(t *testing.T) {
 func TestOpenInboundRefusesWhenNoStoreKeepsTheSecrets(t *testing.T) {
 	c := newConversationWithoutSecretStore(E2EEPolicy{Engine: openingEngine(t), Required: true})
 	v := inboundMessage()
+	v.Attachments = []*pbattachment.AttachmentDescriptor{bodyTestDescriptor()}
 
 	got := c.openInbound(context.Background(), "si_user-a_user-b", v)
 	if !got.Skip || got.Err == nil {

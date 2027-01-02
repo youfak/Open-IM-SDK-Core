@@ -12,6 +12,7 @@ import (
 
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eebody"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eesignal"
+	pbattachment "github.com/openimsdk/protocol/attachment"
 	pbe2ee "github.com/openimsdk/protocol/e2ee"
 	"github.com/openimsdk/protocol/sdkws"
 )
@@ -172,6 +173,7 @@ func TestOpenInboundRestoresTheContentAndTheAttachmentSecrets(t *testing.T) {
 	}}
 	c := newConversationWith(E2EEPolicy{Engine: engine, Required: true})
 	v := inboundMessage()
+	v.Attachments = []*pbattachment.AttachmentDescriptor{bodyTestDescriptor()}
 
 	got := c.openInbound(context.Background(), "si_user-a_user-b", v)
 	if got.Err != nil || got.Skip {

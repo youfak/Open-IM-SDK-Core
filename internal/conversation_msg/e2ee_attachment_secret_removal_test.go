@@ -13,6 +13,7 @@ import (
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/db_interface"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
 	"github.com/openimsdk/openim-sdk-core/v3/pkg/e2eebody"
+	pbattachment "github.com/openimsdk/protocol/attachment"
 )
 
 // The secrets of the attachments of a message are the only material this
@@ -71,6 +72,7 @@ func TestOpenInboundIndexesTheObjectsOfTheMessage(t *testing.T) {
 	store := newMemoryAttachmentSecretStore()
 	c.SetAttachmentSecretStore(store)
 	v := inboundMessage()
+	v.Attachments = []*pbattachment.AttachmentDescriptor{bodyTestDescriptor()}
 
 	got := c.openInbound(context.Background(), "si_user-a_user-b", v)
 	if got.Err != nil || got.Skip {
